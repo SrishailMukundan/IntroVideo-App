@@ -1,0 +1,17 @@
+[Unit]
+Description=Heritage Hologram noVNC Websockify Bridge (Localhost Only)
+After=x11vnc-kiosk.service network.target
+Requires=x11vnc-kiosk.service
+
+[Service]
+Type=simple
+User=heritage_hologram
+Restart=always
+RestartSec=3
+# Converts localhost:5900 VNC stream into localhost:6080 WebSocket stream; never exposed externally
+ExecStart=/usr/bin/websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5900
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

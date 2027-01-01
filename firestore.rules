@@ -1,0 +1,1409 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Hardened Global Primitives (3-Role RBAC + Per-Member Credits)
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.matches('^[a-zA-Z0-9_\\-]{1,128}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 5
+        && request.auth.token.email.size() <= 120;
+    }
+
+    function emailToId(email) {
+      return email.lower().replace('@', '_at_').replace('[.]', '_dot_').replace('[+]', '_plus_');
+    }
+
+    // Sole Studio Owner: ONLY hinduheritagehall@gmail.com can change any member's role.
+    function isOwner() {
+      return isVerifiedUser()
+        && request.auth.token.email.lower() == 'hinduheritagehall@gmail.com';
+    }
+
+    function isOwnerMemberId(memberId) {
+      return memberId == 'hinduheritagehall_at_gmail_dot_com';
+    }
+
+    // Reads caller's member record ONCE (at most 2 DB calls: exists + get) to prevent
+    // hitting Firestore's 10/20 lookup limit during multi-document transactions/batches.
+    function getCallerMemberData(studioId) {
+      let memberPath = /databases/$(database)/documents/studios/$(studioId)/members/$(emailToId(request.auth.token.email));
+      return exists(memberPath) ? get(memberPath).data : null;
+    }
+
+    // Core Admin: Owner or active roster member with role == 'core_admin'
+    function isCoreAdmin(studioId) {
+      let memberData = getCallerMemberData(studioId);
+      return isOwner()
+        || (
+          isVerifiedUser()
+          && memberData != null
+          && memberData.status == 'active'
+          && memberData.role == 'core_admin'
+        );
+    }
+
+    // Video/Content Admin: Owner, Core Admin, or Admin (can manage videos, characters, and assign credits)
+    function isVideoAdmin(studioId) {
+      let memberData = getCallerMemberData(studioId);
+      return isOwner()
+        || (
+          isVerifiedUser()
+          && memberData != null
+          && memberData.status == 'active'
+          && (memberData.role == 'core_admin' || memberData.role == 'admin')
+        );
+    }
+
+    function isNonOwnerActiveMember(studioId) {
+      let memberData = getCallerMemberData(studioId);
+      return memberData != null && memberData.status == 'active';
+    }
+
+    // Master Gate: Verifies parent studio exists AND caller is either Owner or an active authorized member
+    function isStudioActiveMember(studioId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/studios/$(studioId))
+        && (
+          isOwner()
+          || isNonOwnerActiveMember(studioId)
+        );
+    }
+
+    function isMemberSelf(memberId) {
+      return isVerifiedUser() && emailToId(request.auth.token.email) == memberId;
+    }
+
+    // Standard RE2 match (no .replace() or inline flags) matching v_hologram / v.hologram / v-hologram / vhologram / v_dot_hologram
+    function isDefaultUnlimitedString(val) {
+      return val is string
+        && val.lower().matches('.*v(_dot_|[^a-z0-9])*hologram.*');
+    }
+
+    // Unlimited video generation credits check:
+    // - Admins (core_admin / admin) are always unlimited
+    // - Explicit unlimitedCredits == true grants unlimited
+    // - When unlimitedCredits is unset/null: legacy active members with no creditBalance cap yet
+    //   or v_hologram default to unlimited until an Admin assigns finite credits
+    function isMemberUnlimitedCredits(memberData) {
+      return memberData != null
+        && memberData.status == 'active'
+        && (
+          memberData.role in ['core_admin', 'admin']
+          || (('unlimitedCredits' in memberData) && memberData.unlimitedCredits == true)
+          || (
+            (!('unlimitedCredits' in memberData) || memberData.unlimitedCredits == null)
+            && (
+              !('creditBalance' in memberData)
+              || memberData.creditBalance == null
+              || isDefaultUnlimitedString(request.auth.token.email)
+              || (('email' in memberData) && isDefaultUnlimitedString(memberData.email))
+              || (('displayName' in memberData) && isDefaultUnlimitedString(memberData.displayName))
+              || (('memberId' in memberData) && isDefaultUnlimitedString(memberData.memberId))
+            )
+          )
+        );
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Pillar 2: Anti-Update-Gap & Blueprint Synchronicity)
+    // =========================================================================
+
+    function isValidAdminRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedByUid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedByUid', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120
+        && data.grantedByUid is string && data.grantedByUid.size() >= 1 && data.grantedByUid.size() <= 128 && data.grantedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.grantedByUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudioWorkspace(data, studioId) {
+      return data.keys().hasAll([
+          'studioId', 'name', 'templeName', 'creditBalance', 'totalCreditsAllocated',
+          'totalCreditsUsed', 'deferredBalanceUsd', 'billingMode', 'maxMembers',
+          'activeMemberCount', 'characterCount', 'latestVideoSeq', 'latestLedgerSeq',
+          'strictGuardrailsEnabled', 'mandatoryStyleDirective', 'restrictedTerms',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studioId', 'name', 'templeName', 'creditBalance', 'totalCreditsAllocated',
+          'totalCreditsUsed', 'deferredBalanceUsd', 'billingMode', 'maxMembers',
+          'activeMemberCount', 'characterCount', 'latestVideoSeq', 'latestLedgerSeq',
+          'latestProjectSeq',
+          'strictGuardrailsEnabled', 'mandatoryStyleDirective', 'restrictedTerms',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.studioId is string && data.studioId.size() >= 3 && data.studioId.size() <= 64 && data.studioId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.studioId == studioId
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 120
+        && data.templeName is string && data.templeName.size() >= 3 && data.templeName.size() <= 120
+        && data.creditBalance is int && data.creditBalance >= 0 && data.creditBalance <= 1000000
+        && data.totalCreditsAllocated is int && data.totalCreditsAllocated >= 0 && data.totalCreditsAllocated <= 1000000
+        && data.totalCreditsUsed is int && data.totalCreditsUsed >= 0 && data.totalCreditsUsed <= 1000000
+        && data.deferredBalanceUsd is int && data.deferredBalanceUsd >= 0 && data.deferredBalanceUsd <= 500000
+        && data.billingMode is string && data.billingMode.size() <= 32 && (data.billingMode == 'pay_later_invoice' || data.billingMode == 'prepaid_grant')
+        && data.maxMembers is int && data.maxMembers >= 1 && data.maxMembers <= 500
+        && data.activeMemberCount is int && data.activeMemberCount >= 0 && data.activeMemberCount <= 500
+        && data.characterCount is int && data.characterCount >= 0 && data.characterCount <= 100000
+        && data.latestVideoSeq is int && data.latestVideoSeq >= 0 && data.latestVideoSeq <= 100000
+        && data.latestLedgerSeq is int && data.latestLedgerSeq >= 0 && data.latestLedgerSeq <= 200000
+        && (!('latestProjectSeq' in data) || (data.latestProjectSeq is int && data.latestProjectSeq >= 0 && data.latestProjectSeq <= 100000))
+        && data.strictGuardrailsEnabled is bool
+        && data.mandatoryStyleDirective is string && data.mandatoryStyleDirective.size() >= 10 && data.mandatoryStyleDirective.size() <= 600
+        && data.restrictedTerms is list && data.restrictedTerms.size() <= 25
+        && (data.restrictedTerms.size() == 0 || (data.restrictedTerms[0] is string && data.restrictedTerms[0].size() >= 2 && data.restrictedTerms[0].size() <= 60))
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 && data.createdByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudioMember(data, studioId, memberId) {
+      return data.keys().hasAll([
+          'memberId', 'seatNumber', 'studioId', 'email', 'displayName',
+          'locationLabel', 'role', 'status', 'addedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId', 'seatNumber', 'studioId', 'email', 'displayName',
+          'locationLabel', 'role', 'status', 'addedByUid',
+          'creditBalance', 'creditsUsed', 'unlimitedCredits',
+          'createdAt', 'updatedAt'
+        ])
+        && data.memberId is string && data.memberId.size() >= 3 && data.memberId.size() <= 128 && data.memberId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.memberId == memberId
+        && data.seatNumber is int && data.seatNumber >= 1 && data.seatNumber <= 500
+        && data.studioId is string && data.studioId.size() >= 3 && data.studioId.size() <= 64 && data.studioId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.studioId == studioId
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120
+        && emailToId(data.email) == memberId
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 80
+        && data.locationLabel is string && data.locationLabel.size() >= 2 && data.locationLabel.size() <= 80
+        && data.role is string && data.role.size() <= 20 && (data.role == 'core_admin' || data.role == 'admin' || data.role == 'contributor')
+        && data.status is string && data.status.size() <= 20 && (data.status == 'active' || data.status == 'revoked')
+        && data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 && data.addedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('creditBalance' in data) || (data.creditBalance is int && data.creditBalance >= 0 && data.creditBalance <= 1000000))
+        && (!('creditsUsed' in data) || (data.creditsUsed is int && data.creditsUsed >= 0 && data.creditsUsed <= 1000000))
+        && (!('unlimitedCredits' in data) || (data.unlimitedCredits is bool))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberSeatSlot(data, studioId) {
+      return data.keys().hasAll([
+          'seatNumber', 'studioId', 'occupied', 'memberId', 'displayName',
+          'locationLabel', 'role', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'seatNumber', 'studioId', 'occupied', 'memberId', 'displayName',
+          'locationLabel', 'role', 'updatedByUid', 'updatedAt'
+        ])
+        && data.seatNumber is int && data.seatNumber >= 1 && data.seatNumber <= 500
+        && data.studioId is string && data.studioId.size() >= 3 && data.studioId.size() <= 64 && data.studioId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.studioId == studioId
+        && data.occupied is bool
+        && data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128 && data.memberId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.locationLabel is string && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 80
+        && data.role is string && data.role.size() <= 20 && (data.role == 'core_admin' || data.role == 'admin' || data.role == 'contributor' || data.role == 'none')
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 && data.updatedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCanonicalCharacter(data, studioId, charId) {
+      return data.keys().hasAll([
+          'charId', 'slotNumber', 'studioId', 'name', 'honorificRole',
+          'visualDescription', 'attireRules', 'demeanorRules', 'imageUrl',
+          'archived', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'charId', 'slotNumber', 'studioId', 'name', 'honorificRole',
+          'visualDescription', 'attireRules', 'demeanorRules', 'imageUrl',
+          'additionalImageUrls', 'imageLabels', 'holoboxHeightCm',
+          'introVideoId', 'listeningVideoId', 'speakingVideoId',
+          'archived', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.charId is string && data.charId.size() >= 3 && data.charId.size() <= 64 && data.charId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.charId == charId
+        && data.slotNumber is int && data.slotNumber >= 1 && data.slotNumber <= 100000
+        && data.studioId is string && data.studioId.size() >= 3 && data.studioId.size() <= 64 && data.studioId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.studioId == studioId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.honorificRole is string && data.honorificRole.size() >= 2 && data.honorificRole.size() <= 100
+        && data.visualDescription is string && data.visualDescription.size() >= 20 && data.visualDescription.size() <= 800
+        && data.attireRules is string && data.attireRules.size() >= 10 && data.attireRules.size() <= 500
+        && data.demeanorRules is string && data.demeanorRules.size() >= 10 && data.demeanorRules.size() <= 400
+        && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 200000
+        && (
+          !('additionalImageUrls' in data)
+          || (
+            data.additionalImageUrls is list
+            && data.additionalImageUrls.size() <= 3
+            && (data.additionalImageUrls.size() == 0 || (data.additionalImageUrls[0] is string && data.additionalImageUrls[0].size() >= 5 && data.additionalImageUrls[0].size() <= 200000))
+            && (data.additionalImageUrls.size() <= 1 || (data.additionalImageUrls[1] is string && data.additionalImageUrls[1].size() >= 5 && data.additionalImageUrls[1].size() <= 200000))
+            && (data.additionalImageUrls.size() <= 2 || (data.additionalImageUrls[2] is string && data.additionalImageUrls[2].size() >= 5 && data.additionalImageUrls[2].size() <= 200000))
+          )
+        )
+        && (
+          !('imageLabels' in data)
+          || (
+            data.imageLabels is list
+            && data.imageLabels.size() <= 4
+            && (data.imageLabels.size() == 0 || (data.imageLabels[0] is string && data.imageLabels[0].size() >= 1 && data.imageLabels[0].size() <= 60))
+            && (data.imageLabels.size() <= 1 || (data.imageLabels[1] is string && data.imageLabels[1].size() >= 1 && data.imageLabels[1].size() <= 60))
+            && (data.imageLabels.size() <= 2 || (data.imageLabels[2] is string && data.imageLabels[2].size() >= 1 && data.imageLabels[2].size() <= 60))
+            && (data.imageLabels.size() <= 3 || (data.imageLabels[3] is string && data.imageLabels[3].size() >= 1 && data.imageLabels[3].size() <= 60))
+          )
+        )
+        && (!('holoboxHeightCm' in data) || (data.holoboxHeightCm is int && data.holoboxHeightCm >= 80 && data.holoboxHeightCm <= 180))
+        && (!('introVideoId' in data) || (data.introVideoId is string && data.introVideoId.size() <= 64 && (data.introVideoId.size() == 0 || (data.introVideoId.size() >= 3 && data.introVideoId.matches('^[a-zA-Z0-9_\\-]+$')))))
+        && (!('listeningVideoId' in data) || (data.listeningVideoId is string && data.listeningVideoId.size() <= 64 && (data.listeningVideoId.size() == 0 || (data.listeningVideoId.size() >= 3 && data.listeningVideoId.matches('^[a-zA-Z0-9_\\-]+$')))))
+        && (!('speakingVideoId' in data) || (data.speakingVideoId is string && data.speakingVideoId.size() <= 64 && (data.speakingVideoId.size() == 0 || (data.speakingVideoId.size() >= 3 && data.speakingVideoId.matches('^[a-zA-Z0-9_\\-]+$')))))
+        && data.archived is bool
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 && data.createdByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHeritageVideo(data, studioId, videoId) {
+      let keys = data.keys();
+      return keys.hasAll([
+          'videoId', 'seqNumber', 'studioId', 'ledgerEntryId', 'title',
+          'category', 'visualPreset', 'scenePrompt', 'characterIds', 'characterNames',
+          'aspectRatio', 'duration', 'resolution', 'creditsCost', 'complianceNote',
+          'status', 'videoUrl', 'errorMessage', 'createdByUid', 'createdByName',
+          'createdAt', 'updatedAt'
+        ])
+        && keys.hasOnly([
+          'videoId', 'seqNumber', 'studioId', 'ledgerEntryId', 'title',
+          'category', 'visualPreset', 'scenePrompt', 'characterIds', 'characterNames',
+          'aspectRatio', 'duration', 'resolution', 'creditsCost', 'complianceNote',
+          'status', 'videoUrl', 'errorMessage',
+          'clipKind', 'variantIndex', 'scholarReviewStatus', 'scholarReviewedBy', 'scholarReviewNote',
+          'createdByUid', 'createdByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.videoId == videoId
+        && data.seqNumber is int && data.seqNumber >= 1 && data.seqNumber <= 100000
+        && data.videoId == ('vid_' + string(data.seqNumber))
+        && data.studioId == studioId
+        && data.ledgerEntryId is string && data.ledgerEntryId.matches('^[a-zA-Z0-9_\\-]{4,64}$')
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.category in ['puranic_storytelling', 'temple_architecture', 'festival_education', 'youth_dharma_parable', 'livermore_temple_history']
+        && data.visualPreset in ['sandstone_deepam_cinema', 'classical_illustrated_scroll', 'museum_documentary', 'holobox_pure_white']
+        && data.scenePrompt is string && data.scenePrompt.size() >= 15 && data.scenePrompt.size() <= 20000
+        && data.characterIds is list && data.characterIds.size() <= 6
+        && (data.characterIds.size() == 0 || (data.characterIds[0] is string && data.characterIds[0].size() >= 3 && data.characterIds[0].size() <= 64))
+        && data.characterNames is list && data.characterNames.size() <= 6
+        && (data.characterNames.size() == 0 || (data.characterNames[0] is string && data.characterNames[0].size() >= 2 && data.characterNames[0].size() <= 80))
+        && data.aspectRatio in ['16:9', '9:16']
+        && data.duration in ['3s', '4s', '5s', '6s', '7s', '8s', '9s', '10s', '11s', '12s', '13s', '14s', '15s', '16s', '17s', '18s', '19s', '20s', '21s', '22s', '23s', '24s', '25s', '26s', '27s', '28s', '29s', '30s', 'uploaded', 'assembled']
+        && data.resolution in ['720p', '1080p', '4k']
+        && data.creditsCost is int && data.creditsCost >= 0 && data.creditsCost <= 100
+        && data.complianceNote is string && data.complianceNote.size() >= 3 && data.complianceNote.size() <= 500
+        && data.status in ['generating', 'completed', 'failed']
+        && data.videoUrl is string && data.videoUrl.size() <= 500
+        && data.errorMessage is string && data.errorMessage.size() <= 400
+        && (!('clipKind' in data) || data.clipKind in ['idle', 'speaking', 'listening', 'transition_idle_to_listening', 'transition_listening_to_speaking', 'transition_speaking_to_listening', 'greeting_namaste', 'blessing_farewell', 'scene'])
+        && (!('variantIndex' in data) || (data.variantIndex is int && data.variantIndex >= 1 && data.variantIndex <= 3))
+        && (!('scholarReviewStatus' in data) || data.scholarReviewStatus in ['not_required', 'pending_scholar_review', 'approved', 'needs_revision'])
+        && (!('scholarReviewedBy' in data) || (data.scholarReviewedBy is string && data.scholarReviewedBy.size() <= 80))
+        && (!('scholarReviewNote' in data) || (data.scholarReviewNote is string && data.scholarReviewNote.size() <= 300))
+        && data.createdByUid is string && data.createdByUid.matches('^[a-zA-Z0-9_\\-]{1,128}$')
+        && data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCreditLedgerEntry(data, studioId, entryId) {
+      return data.keys().hasAll([
+          'entryId', 'seqNumber', 'studioId', 'entryType', 'creditsDelta',
+          'amountUsd', 'summary', 'relatedVideoId', 'actorUid', 'actorName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'entryId', 'seqNumber', 'studioId', 'entryType', 'creditsDelta',
+          'amountUsd', 'summary', 'relatedVideoId', 'actorUid', 'actorName', 'createdAt'
+        ])
+        && data.entryId is string && data.entryId.size() >= 4 && data.entryId.size() <= 64 && data.entryId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.entryId == entryId
+        && data.entryId == ('txn_' + string(data.seqNumber))
+        && data.seqNumber is int && data.seqNumber >= 1 && data.seqNumber <= 200000
+        && data.studioId is string && data.studioId.size() >= 3 && data.studioId.size() <= 64 && data.studioId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.studioId == studioId
+        && data.entryType is string && data.entryType.size() <= 32
+        && (
+          data.entryType == 'video_deduction' ||
+          data.entryType == 'failed_refund' ||
+          data.entryType == 'pay_later_allocation' ||
+          data.entryType == 'invoice_settlement'
+        )
+        && data.creditsDelta is int && data.creditsDelta >= -100 && data.creditsDelta <= 10000
+        && data.amountUsd is int && data.amountUsd >= 0 && data.amountUsd <= 100000
+        && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 200
+        && data.relatedVideoId is string && data.relatedVideoId.size() <= 64
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 && data.actorUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.actorUid == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 2 && data.actorName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVideoProject(data, studioId, projectId) {
+      let keys = data.keys();
+      return keys.size() == 20
+        && keys.hasOnly([
+          'projectId', 'seqNumber', 'studioId', 'title', 'description',
+          'category', 'visualPreset', 'aspectRatio', 'resolution', 'targetDurationSec',
+          'clipIds', 'latestClipSeq', 'renderVersion', 'renderedVideoUrl',
+          'renderedDurationSec', 'publishedVideoId', 'createdByUid', 'createdByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.seqNumber is int && data.seqNumber >= 1 && data.seqNumber <= 100000
+        && data.projectId == ('proj_' + string(data.seqNumber))
+        && data.studioId == studioId
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.description is string && data.description.size() <= 1000
+        && data.category in ['puranic_storytelling', 'temple_architecture', 'festival_education', 'youth_dharma_parable', 'livermore_temple_history']
+        && data.visualPreset in ['sandstone_deepam_cinema', 'classical_illustrated_scroll', 'museum_documentary', 'holobox_pure_white']
+        && data.aspectRatio in ['16:9', '9:16']
+        && data.resolution in ['720p', '1080p', '4k']
+        && data.targetDurationSec is int && data.targetDurationSec >= 30 && data.targetDurationSec <= 900
+        && data.clipIds is list && data.clipIds.size() <= 30
+        && (data.clipIds.size() == 0 || (data.clipIds[0] is string && data.clipIds[0].size() >= 5 && data.clipIds[0].size() <= 64))
+        && data.latestClipSeq is int && data.latestClipSeq >= 0 && data.latestClipSeq <= 10000
+        && data.renderVersion is int && data.renderVersion >= 0 && data.renderVersion <= 10000
+        && data.renderedVideoUrl is string && data.renderedVideoUrl.size() <= 500
+        && data.renderedDurationSec is number && data.renderedDurationSec >= 0 && data.renderedDurationSec <= 1800
+        && data.publishedVideoId is string && data.publishedVideoId.size() <= 64
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 && data.createdByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectClip(data, studioId, projectId, clipId) {
+      let keys = data.keys();
+      let poses = data.characterPoseRefs;
+      let names = data.characterNames;
+      return keys.size() == 29
+        && keys.hasOnly([
+          'clipId', 'seqNumber', 'projectId', 'studioId', 'title', 'scenePrompt',
+          'editInstruction', 'revisionCount', 'interactionId', 'characterPoseRefs',
+          'characterNames', 'duration', 'durationSec', 'trimStartSec', 'trimEndSec',
+          'playbackRate', 'volume', 'transition', 'captionText', 'creditsCost',
+          'ledgerEntryId', 'complianceNote', 'status', 'videoUrl', 'errorMessage',
+          'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.clipId == clipId
+        && data.seqNumber is int && data.seqNumber >= 1 && data.seqNumber <= 10000
+        && data.clipId == ('clip_' + string(data.seqNumber))
+        && data.projectId == projectId
+        && data.studioId == studioId
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.scenePrompt is string && data.scenePrompt.size() <= 20000
+        && data.editInstruction is string && data.editInstruction.size() <= 800
+        && data.revisionCount is int && data.revisionCount >= 0 && data.revisionCount <= 1000
+        && data.interactionId is string && data.interactionId.size() <= 200
+        && poses is list && poses.size() <= 6
+        && (poses.size() == 0 || (poses[0] is string && poses[0].size() >= 3 && poses[0].size() <= 80))
+        && names is list && names.size() <= 6
+        && (names.size() == 0 || (names[0] is string && names[0].size() >= 2 && names[0].size() <= 80))
+        && data.duration in ['3s', '4s', '5s', '6s', '7s', '8s', '9s', '10s', '11s', '12s', '13s', '14s', '15s', '16s', '17s', '18s', '19s', '20s', '21s', '22s', '23s', '24s', '25s', '26s', '27s', '28s', '29s', '30s']
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 60
+        && data.trimStartSec is number && data.trimStartSec >= 0 && data.trimStartSec <= 60
+        && data.trimEndSec is number && data.trimEndSec >= 0 && data.trimEndSec <= 60
+        && data.playbackRate in [0.75, 1, 1.0, 1.25]
+        && data.volume is number && data.volume >= 0 && data.volume <= 100
+        && data.transition in ['cut', 'fade', 'crossfade']
+        && data.captionText is string && data.captionText.size() <= 180
+        && data.creditsCost is int && data.creditsCost >= 0 && data.creditsCost <= 100
+        && data.ledgerEntryId is string && data.ledgerEntryId.size() <= 64
+        && data.complianceNote is string && data.complianceNote.size() <= 500
+        && data.status in ['draft', 'generating', 'completed', 'failed']
+        && data.videoUrl is string && data.videoUrl.size() <= 500
+        && data.errorMessage is string && data.errorMessage.size() <= 400
+        && data.createdByUid is string && data.createdByUid.matches('^[a-zA-Z0-9_\\-]{1,128}$')
+        && data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLiveFeedConfig(data, studioId, settingId) {
+      return data.keys().hasAll([
+          'settingId', 'studioId', 'host', 'monitorToken', 'kioskRatioPref', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'settingId', 'studioId', 'host', 'monitorToken', 'kioskRatioPref', 'updatedByUid', 'updatedAt'
+        ])
+        && data.settingId is string && data.settingId.size() >= 3 && data.settingId.size() <= 64 && data.settingId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.settingId == settingId
+        && data.settingId == 'live_feed'
+        && data.studioId is string && data.studioId.size() >= 3 && data.studioId.size() <= 64 && data.studioId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.studioId == studioId
+        && data.host is string && data.host.size() >= 3 && data.host.size() <= 160
+        && data.monitorToken is string && data.monitorToken.size() <= 160
+        && data.kioskRatioPref is string && data.kioskRatioPref.size() <= 10 && (data.kioskRatioPref == '16:9' || data.kioskRatioPref == '16:10' || data.kioskRatioPref == '9:16')
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 && data.updatedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLiveFeedControlLock(data, studioId, lockId) {
+      return data.keys().hasAll([
+          'lockId', 'studioId', 'active', 'controllerUid', 'controllerName', 'sessionId', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'lockId', 'studioId', 'active', 'controllerUid', 'controllerName', 'sessionId', 'updatedAt'
+        ])
+        && data.lockId is string && data.lockId.size() >= 3 && data.lockId.size() <= 64 && data.lockId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.lockId == lockId
+        && data.lockId == 'live_feed'
+        && data.studioId is string && data.studioId.size() >= 3 && data.studioId.size() <= 64 && data.studioId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.studioId == studioId
+        && data.active is bool
+        && data.controllerUid is string && data.controllerUid.size() <= 128 && data.controllerUid.matches('^[a-zA-Z0-9_\\-]*$')
+        && data.controllerName is string && data.controllerName.size() <= 80
+        && data.sessionId is string && data.sessionId.size() <= 64 && data.sessionId.matches('^[a-zA-Z0-9_\\-]*$')
+        && (
+          (
+            data.active == true
+            && data.controllerUid == request.auth.uid
+            && data.controllerName.size() >= 1
+            && data.sessionId.size() >= 4
+          )
+          || (
+            data.active == false
+            && data.controllerUid == ''
+            && data.controllerName == ''
+            && data.sessionId == ''
+          )
+        )
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Single-Lookup Tiered Action Helpers (Prevents 10/20 Lookup Limit Exhaustion)
+    // =========================================================================
+
+    function isUnbilledVideo(data) {
+      return data.creditsCost == 0 && data.ledgerEntryId == 'no_billing';
+    }
+
+    function isValidVideoInitialState(data) {
+      return (
+        data.status == 'generating'
+        && data.videoUrl == ''
+        && (
+          (data.ledgerEntryId == 'member_credits' && data.creditsCost >= 1 && data.creditsCost <= 100)
+          || data.creditsCost >= 5
+          || isUnbilledVideo(data)
+        )
+      ) || (
+        data.status == 'completed'
+        && (data.ledgerEntryId == 'manual_upload' || data.ledgerEntryId == 'project_render')
+        && data.creditsCost == 0
+        && data.errorMessage == ''
+        && data.videoUrl.matches('^(/api/videos/stream/[a-zA-Z0-9_\\-]+(\\?.*)?|https://.+)$')
+      );
+    }
+
+    // Unbilled / unlimited / uploaded / rendered video creation (ZERO getAfter on member or ledger)
+    function canNonOwnerCreateVideoUnbilled(studioId, data) {
+      let memberData = getCallerMemberData(studioId);
+      let isCallerVideoAdmin = memberData != null
+        && memberData.status == 'active'
+        && (memberData.role == 'core_admin' || memberData.role == 'admin');
+      return isCallerVideoAdmin
+        ? isValidVideoInitialState(data)
+        : (
+          memberData != null
+          && memberData.status == 'active'
+          && getAfter(/databases/$(database)/documents/studios/$(studioId)).data.latestVideoSeq == data.seqNumber
+          && (
+            (
+              data.status == 'generating'
+              && data.videoUrl == ''
+              && isUnbilledVideo(data)
+              && isMemberUnlimitedCredits(memberData)
+            )
+            || (
+              data.status == 'completed'
+              && (data.ledgerEntryId == 'manual_upload' || data.ledgerEntryId == 'project_render')
+              && data.creditsCost == 0
+              && data.errorMessage == ''
+              && data.videoUrl.matches('^(/api/videos/stream/[a-zA-Z0-9_\\-]+(\\?.*)?|https://.+)$')
+            )
+          )
+        );
+    }
+
+    // Finite-credit contributor video creation with atomic credit deduction (member_credits or studio ledger)
+    function canNonOwnerCreateVideoBilled(studioId, data) {
+      let memberPath = /databases/$(database)/documents/studios/$(studioId)/members/$(emailToId(request.auth.token.email));
+      let memberData = exists(memberPath) ? get(memberPath).data : null;
+      let studioAfter = getAfter(/databases/$(database)/documents/studios/$(studioId)).data;
+      return memberData != null
+        && memberData.status == 'active'
+        && studioAfter.latestVideoSeq == data.seqNumber
+        && data.status == 'generating'
+        && data.videoUrl == ''
+        && (
+          (
+            data.ledgerEntryId == 'member_credits'
+            && data.creditsCost >= 1
+            && data.creditsCost <= 100
+            && ('creditBalance' in memberData)
+            && memberData.creditBalance >= data.creditsCost
+            && getAfter(memberPath).data.creditBalance == (memberData.creditBalance - data.creditsCost)
+          )
+          || (
+            data.creditsCost >= 5
+            && existsAfter(/databases/$(database)/documents/studios/$(studioId)/ledger/$(data.ledgerEntryId))
+            && getAfter(/databases/$(database)/documents/studios/$(studioId)/ledger/$(data.ledgerEntryId)).data.creditsDelta == (0 - data.creditsCost)
+            && (get(/databases/$(database)/documents/studios/$(studioId)).data.creditBalance - studioAfter.creditBalance) == data.creditsCost
+          )
+        );
+    }
+
+    function canNonOwnerUpdateVideo(studioId, inc, ext) {
+      let memberData = getCallerMemberData(studioId);
+      let isCallerVideoAdmin = memberData != null
+        && memberData.status == 'active'
+        && (memberData.role == 'core_admin' || memberData.role == 'admin');
+      return isCallerVideoAdmin
+        || (
+          memberData != null
+          && memberData.status == 'active'
+          && exists(/databases/$(database)/documents/studios/$(studioId))
+          && (
+            // Action 1: Creator completes their generating video
+            (
+              ext.createdByUid == request.auth.uid
+              && ext.status == 'generating'
+              && inc.status == 'completed'
+              && inc.videoUrl.matches('^(/api/videos/stream/[a-zA-Z0-9_\\-]+(\\?.*)?|https://.+)$')
+              && inc.errorMessage == ''
+              && inc.diff(ext).affectedKeys().hasOnly(['status', 'videoUrl', 'complianceNote', 'errorMessage', 'updatedAt'])
+            )
+            // Action 2: Creator cancels/fails their own generating video (supports atomic legacy field auto-repair)
+            || (
+              ext.createdByUid == request.auth.uid
+              && ext.status == 'generating'
+              && inc.status == 'failed'
+              && inc.videoUrl == ''
+              && inc.diff(ext).addedKeys().hasOnly([
+                'status', 'videoUrl', 'errorMessage', 'title', 'category', 'visualPreset',
+                'scenePrompt', 'characterIds', 'characterNames', 'aspectRatio', 'duration',
+                'resolution', 'complianceNote', 'clipKind', 'variantIndex',
+                'scholarReviewStatus', 'scholarReviewedBy', 'scholarReviewNote',
+                'createdByName', 'updatedAt'
+              ])
+              && inc.diff(ext).changedKeys().hasOnly([
+                'status', 'videoUrl', 'errorMessage', 'title', 'category', 'visualPreset',
+                'scenePrompt', 'characterIds', 'characterNames', 'aspectRatio', 'duration',
+                'resolution', 'complianceNote', 'clipKind', 'variantIndex',
+                'scholarReviewStatus', 'scholarReviewedBy', 'scholarReviewNote',
+                'createdByName', 'updatedAt'
+              ])
+            )
+            // Action 3: Creator attaches Google Drive backup link to their completed video
+            || (
+              ext.createdByUid == request.auth.uid
+              && ext.status == 'completed'
+              && inc.status == 'completed'
+              && inc.videoUrl.matches('^https://drive\\.google\\.com/file/d/[a-zA-Z0-9_\\-]+/view(\\?.*)?$')
+              && inc.diff(ext).affectedKeys().hasOnly(['videoUrl', 'updatedAt'])
+            )
+            // Action 4: Active studio member records Temple Scholar mudra review on a completed video
+            || (
+              ext.status == 'completed'
+              && inc.status == 'completed'
+              && inc.diff(ext).affectedKeys().hasOnly([
+                'scholarReviewStatus', 'scholarReviewedBy', 'scholarReviewNote', 'updatedAt'
+              ])
+            )
+          )
+        );
+    }
+
+    function canNonOwnerCreateProject(studioId, data) {
+      let memberData = getCallerMemberData(studioId);
+      let isCallerVideoAdmin = memberData != null
+        && memberData.status == 'active'
+        && (memberData.role == 'core_admin' || memberData.role == 'admin');
+      return isCallerVideoAdmin
+        || (
+          memberData != null
+          && memberData.status == 'active'
+          && getAfter(/databases/$(database)/documents/studios/$(studioId)).data.latestProjectSeq == data.seqNumber
+        );
+    }
+
+    // Unbilled clip updates: non-start edits/completion/failure OR unlimited active member clip start.
+    // Intentionally has ZERO getAfter() in its call graph so both single-doc updates and transactions evaluate cleanly.
+    function canNonOwnerUpdateProjectClipUnbilled(studioId, inc, ext) {
+      let memberData = getCallerMemberData(studioId);
+      return exists(/databases/$(database)/documents/studios/$(studioId))
+        && memberData != null
+        && memberData.status == 'active'
+        && (
+          !(inc.status == 'generating' && ext.status != 'generating')
+          || (inc.creditsCost == 0 && inc.ledgerEntryId == 'no_billing' && isMemberUnlimitedCredits(memberData))
+        );
+    }
+
+    // Finite-credit contributor starting a clip with atomic member credit deduction in the same transaction.
+    function canNonOwnerPayProjectClip(studioId, inc, ext) {
+      let memberPath = /databases/$(database)/documents/studios/$(studioId)/members/$(emailToId(request.auth.token.email));
+      let memberData = exists(memberPath) ? get(memberPath).data : null;
+      return exists(/databases/$(database)/documents/studios/$(studioId))
+        && inc.status == 'generating'
+        && ext.status != 'generating'
+        && inc.ledgerEntryId == 'member_credits'
+        && inc.creditsCost >= 1
+        && inc.creditsCost <= 100
+        && memberData != null
+        && memberData.status == 'active'
+        && ('creditBalance' in memberData)
+        && memberData.creditBalance >= inc.creditsCost
+        && getAfter(memberPath).data.creditBalance == (memberData.creditBalance - inc.creditsCost);
+    }
+
+    function isValidProjectClipUpdate(studioId, projectId, clipId) {
+      let inc = request.resource.data;
+      let ext = resource.data;
+      return isValidId(studioId)
+        && isValidId(projectId)
+        && isValidId(clipId)
+        && inc.updatedAt == request.time
+        && inc.createdAt == ext.createdAt
+        && inc.createdByUid == ext.createdByUid
+        && inc.studioId == ext.studioId
+        && inc.projectId == ext.projectId
+        && inc.clipId == ext.clipId
+        && inc.seqNumber == ext.seqNumber
+        && isValidProjectClip(inc, studioId, projectId, clipId);
+    }
+
+    function canContributorRefundVideoDoc(studioId, data) {
+      let vidPath = /databases/$(database)/documents/studios/$(studioId)/videos/$(data.relatedVideoId);
+      let vidBefore = exists(vidPath) ? get(vidPath).data : null;
+      return vidBefore != null
+        && vidBefore.status == 'generating'
+        && vidBefore.createdByUid == request.auth.uid
+        && vidBefore.creditsCost == data.creditsDelta
+        && getAfter(vidPath).data.status == 'failed';
+    }
+
+    function canContributorCreateLedgerAtomic(studioId, data) {
+      let studioAfter = getAfter(/databases/$(database)/documents/studios/$(studioId)).data;
+      return studioAfter.latestLedgerSeq == data.seqNumber
+        && (
+          (
+            data.entryType == 'video_deduction'
+            && data.creditsDelta < 0
+            && data.amountUsd == 0
+            && data.relatedVideoId.size() >= 4
+            && (
+              existsAfter(/databases/$(database)/documents/studios/$(studioId)/videos/$(data.relatedVideoId))
+              || (
+                data.relatedVideoId.matches('^proj_[0-9]+_clip_[0-9]+$')
+                && (get(/databases/$(database)/documents/studios/$(studioId)).data.creditBalance - studioAfter.creditBalance) == (0 - data.creditsDelta)
+              )
+            )
+          )
+          ||
+          (
+            data.entryType == 'failed_refund'
+            && data.creditsDelta > 0
+            && data.creditsDelta <= 100
+            && data.amountUsd == 0
+            && data.relatedVideoId.size() >= 4
+            && (
+              (
+                data.relatedVideoId.matches('^proj_[0-9]+_clip_[0-9]+$')
+                && (studioAfter.creditBalance - get(/databases/$(database)/documents/studios/$(studioId)).data.creditBalance) == data.creditsDelta
+              )
+              || canContributorRefundVideoDoc(studioId, data)
+            )
+          )
+        );
+    }
+
+    // In-app credit purchasing ('pay_later_allocation') is permanently blocked for all non-bootstrap entries.
+    function canNonOwnerCreateLedger(studioId, data) {
+      let memberData = getCallerMemberData(studioId);
+      let isCallerCoreAdmin = memberData != null
+        && memberData.status == 'active'
+        && memberData.role == 'core_admin';
+      let isCallerAdmin = memberData != null
+        && memberData.status == 'active'
+        && memberData.role == 'admin';
+      return isCallerCoreAdmin
+        ? (
+          data.entryType == 'invoice_settlement'
+          || (data.entryType == 'video_deduction' && data.creditsDelta < 0 && data.amountUsd == 0)
+          || (data.entryType == 'failed_refund' && data.creditsDelta > 0 && data.creditsDelta <= 100 && data.amountUsd == 0)
+        )
+        : (
+          isCallerAdmin
+            ? (
+              (data.entryType == 'video_deduction' && data.creditsDelta < 0 && data.amountUsd == 0)
+              || (data.entryType == 'failed_refund' && data.creditsDelta > 0 && data.creditsDelta <= 100 && data.amountUsd == 0)
+            )
+            : (memberData != null && memberData.status == 'active' && canContributorCreateLedgerAtomic(studioId, data))
+        );
+    }
+
+    function hasValidAfterLedgerEntry(studioId, ledgerSeq, expectedType, expectedDelta) {
+      let ledgerPath = /databases/$(database)/documents/studios/$(studioId)/ledger/$('txn_' + string(ledgerSeq));
+      return existsAfter(ledgerPath)
+        && getAfter(ledgerPath).data.entryType == expectedType
+        && getAfter(ledgerPath).data.creditsDelta == expectedDelta;
+    }
+
+    // Single-lookup check for sibling video created when advancing latestVideoSeq
+    function hasValidAfterVideoForSeq(studioId, videoSeq) {
+      let vidPath = /databases/$(database)/documents/studios/$(studioId)/videos/$('vid_' + string(videoSeq));
+      let vidAfter = existsAfter(vidPath) ? getAfter(vidPath).data : null;
+      return vidAfter != null
+        && (
+          (
+            vidAfter.creditsCost == 0
+            && (
+              vidAfter.ledgerEntryId == 'manual_upload'
+              || vidAfter.ledgerEntryId == 'project_render'
+              || vidAfter.ledgerEntryId == 'no_billing'
+            )
+          )
+          || (
+            vidAfter.ledgerEntryId == 'member_credits'
+            && vidAfter.creditsCost >= 1
+            && vidAfter.creditsCost <= 100
+          )
+        );
+    }
+
+    function canMemberUpdateStudioCounters(studioId, inc, ext) {
+      return (
+        inc.diff(ext).affectedKeys().hasOnly([
+          'creditBalance', 'totalCreditsUsed', 'latestVideoSeq', 'latestLedgerSeq', 'updatedAt'
+        ])
+        && inc.latestVideoSeq >= ext.latestVideoSeq + 1
+        && inc.latestVideoSeq <= ext.latestVideoSeq + 50
+        && inc.latestLedgerSeq >= ext.latestLedgerSeq + 1
+        && inc.latestLedgerSeq <= ext.latestLedgerSeq + 50
+        && inc.creditBalance < ext.creditBalance
+        && inc.creditBalance >= 0
+        && (ext.creditBalance - inc.creditBalance) == (inc.totalCreditsUsed - ext.totalCreditsUsed)
+        && existsAfter(/databases/$(database)/documents/studios/$(studioId)/videos/$('vid_' + string(inc.latestVideoSeq)))
+        && existsAfter(/databases/$(database)/documents/studios/$(studioId)/ledger/$('txn_' + string(inc.latestLedgerSeq)))
+      )
+      || (
+        inc.diff(ext).affectedKeys().hasOnly([
+          'creditBalance', 'totalCreditsUsed', 'latestLedgerSeq', 'updatedAt'
+        ])
+        && inc.latestLedgerSeq >= ext.latestLedgerSeq + 1
+        && inc.latestLedgerSeq <= ext.latestLedgerSeq + 50
+        && inc.creditBalance > ext.creditBalance
+        && (inc.creditBalance - ext.creditBalance) <= 100
+        && inc.totalCreditsUsed <= ext.totalCreditsUsed
+        && hasValidAfterLedgerEntry(studioId, inc.latestLedgerSeq, 'failed_refund', inc.creditBalance - ext.creditBalance)
+      )
+      || (
+        inc.diff(ext).affectedKeys().hasOnly([
+          'characterCount', 'updatedAt'
+        ])
+        && inc.characterCount == ext.characterCount + 1
+        && inc.characterCount <= 100000
+        && existsAfter(/databases/$(database)/documents/studios/$(studioId)/characters/$('char_' + string(inc.characterCount)))
+      )
+      || (
+        inc.diff(ext).affectedKeys().hasOnly([
+          'latestVideoSeq', 'updatedAt'
+        ])
+        && inc.latestVideoSeq >= ext.latestVideoSeq + 1
+        && inc.latestVideoSeq <= ext.latestVideoSeq + 50
+        && hasValidAfterVideoForSeq(studioId, inc.latestVideoSeq)
+      )
+      || (
+        inc.diff(ext).affectedKeys().hasOnly([
+          'latestProjectSeq', 'updatedAt'
+        ])
+        && (
+          (!('latestProjectSeq' in ext) && inc.latestProjectSeq >= 1 && inc.latestProjectSeq <= 50)
+          || ('latestProjectSeq' in ext && inc.latestProjectSeq >= ext.latestProjectSeq + 1 && inc.latestProjectSeq <= ext.latestProjectSeq + 50)
+        )
+        && existsAfter(/databases/$(database)/documents/studios/$(studioId)/projects/$('proj_' + string(inc.latestProjectSeq)))
+      )
+      || (
+        inc.diff(ext).affectedKeys().hasOnly([
+          'creditBalance', 'totalCreditsUsed', 'latestLedgerSeq', 'updatedAt'
+        ])
+        && inc.latestLedgerSeq >= ext.latestLedgerSeq + 1
+        && inc.latestLedgerSeq <= ext.latestLedgerSeq + 50
+        && inc.creditBalance < ext.creditBalance
+        && inc.creditBalance >= 0
+        && (ext.creditBalance - inc.creditBalance) == (inc.totalCreditsUsed - ext.totalCreditsUsed)
+        && (ext.creditBalance - inc.creditBalance) <= 100
+        && hasValidAfterLedgerEntry(studioId, inc.latestLedgerSeq, 'video_deduction', inc.creditBalance - ext.creditBalance)
+      );
+    }
+
+    function canNonOwnerUpdateStudio(studioId, inc, ext) {
+      let memberData = getCallerMemberData(studioId);
+      let isCallerCoreAdmin = memberData != null
+        && memberData.status == 'active'
+        && memberData.role == 'core_admin';
+      let isCallerVideoAdmin = memberData != null
+        && memberData.status == 'active'
+        && memberData.role == 'admin';
+      return isCallerCoreAdmin
+        || (
+          isCallerVideoAdmin
+          && inc.diff(ext).affectedKeys().hasOnly(['characterCount', 'updatedAt'])
+          && inc.characterCount >= 0
+          && inc.characterCount <= ext.characterCount
+        )
+        || (memberData != null && memberData.status == 'active' && canMemberUpdateStudioCounters(studioId, inc, ext));
+    }
+
+    // =========================================================================
+    // Match Rules (Denial-of-Wallet Order: 1. Auth -> 2. Static -> 3. DB Reads)
+    // =========================================================================
+
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    match /admins/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isCoreAdmin('hhh-main'));
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidAdminRecord(incoming(), userId)
+        && incoming().createdAt == request.time
+        && isCoreAdmin('hhh-main');
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(userId) && isCoreAdmin('hhh-main');
+    }
+
+    match /studios/{studioId} {
+      allow get: if isVerifiedUser() && isValidId(studioId) && (studioId == 'hhh-main') && (
+        isOwner()
+        || isNonOwnerActiveMember(studioId)
+      );
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(studioId)
+        && studioId == 'hhh-main'
+        && isValidStudioWorkspace(incoming(), studioId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner();
+
+      allow update: if isVerifiedUser()
+        && isValidId(studioId)
+        && isValidStudioWorkspace(incoming(), studioId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().studioId == existing().studioId
+        && incoming().totalCreditsAllocated <= existing().totalCreditsAllocated
+        && incoming().updatedAt == request.time
+        && (
+          isOwner()
+          || canNonOwnerUpdateStudio(studioId, incoming(), existing())
+        );
+
+      allow delete: if false;
+
+      match /members/{memberId} {
+        allow get: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(memberId)
+          && (isMemberSelf(memberId) || isVideoAdmin(studioId));
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(memberId)
+          && isValidStudioMember(incoming(), studioId, memberId)
+          && incoming().addedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/studios/$(studioId))
+          && (
+            isOwner()
+            || (
+              isCoreAdmin(studioId)
+              && !isOwnerMemberId(memberId)
+              && incoming().role == 'contributor'
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(memberId)
+          && isValidStudioMember(incoming(), studioId, memberId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().studioId == existing().studioId
+          && incoming().memberId == existing().memberId
+          && incoming().email == existing().email
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isOwner()
+              && (!isOwnerMemberId(memberId) || (incoming().status == 'active' && incoming().role == 'core_admin'))
+            )
+            || (
+              isCoreAdmin(studioId)
+              && !isOwnerMemberId(memberId)
+              && existing().role != 'core_admin'
+              && incoming().role == existing().role
+            )
+            || (
+              isVideoAdmin(studioId)
+              && !isOwnerMemberId(memberId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'creditBalance', 'creditsUsed', 'unlimitedCredits', 'updatedAt'
+              ])
+            )
+            || (
+              isMemberSelf(memberId)
+              && existing().status == 'active'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'locationLabel', 'updatedAt'])
+            )
+            || (
+              isMemberSelf(memberId)
+              && existing().status == 'active'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['creditBalance', 'creditsUsed', 'updatedAt'])
+              && ('creditBalance' in existing())
+              && ('creditBalance' in incoming())
+              && ('creditsUsed' in incoming())
+              && incoming().creditBalance >= 0
+              && incoming().creditsUsed >= 0
+              && (
+                (incoming().creditBalance + incoming().creditsUsed)
+                == (existing().creditBalance + ('creditsUsed' in existing() ? existing().creditsUsed : 0))
+              )
+              && (existing().creditBalance - incoming().creditBalance) >= -100
+              && (existing().creditBalance - incoming().creditBalance) <= 100
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(memberId)
+          && !isOwnerMemberId(memberId)
+          && isOwner();
+      }
+
+      match /seats/{seatId} {
+        allow get: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(seatId)
+          && (isVideoAdmin(studioId) || (resource != null && isMemberSelf(existing().memberId)));
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(seatId)
+          && isValidMemberSeatSlot(incoming(), studioId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/studios/$(studioId))
+          && (
+            isOwner()
+            || (
+              isCoreAdmin(studioId)
+              && !isOwnerMemberId(incoming().memberId)
+              && (incoming().role == 'contributor' || incoming().role == 'none')
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(seatId)
+          && isValidMemberSeatSlot(incoming(), studioId)
+          && incoming().seatNumber == existing().seatNumber
+          && incoming().studioId == existing().studioId
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isOwner()
+              && (!isOwnerMemberId(existing().memberId) || (incoming().occupied == true && incoming().memberId == existing().memberId && incoming().role == 'core_admin'))
+            )
+            || (
+              isCoreAdmin(studioId)
+              && !isOwnerMemberId(existing().memberId)
+              && !isOwnerMemberId(incoming().memberId)
+              && existing().role != 'core_admin'
+              && (
+                (incoming().occupied == false && incoming().role == 'none' && incoming().memberId == 'unassigned')
+                || (incoming().occupied == true && incoming().role == 'contributor')
+                || (incoming().occupied == true && incoming().memberId == existing().memberId && incoming().role == existing().role)
+              )
+            )
+            || (
+              isStudioActiveMember(studioId)
+              && incoming().memberId == existing().memberId
+              && isMemberSelf(existing().memberId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'locationLabel', 'updatedByUid', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      match /characters/{charId} {
+        allow get: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(charId)
+          && isStudioActiveMember(studioId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(charId)
+          && isValidCanonicalCharacter(incoming(), studioId, charId)
+          && charId == ('char_' + string(incoming().slotNumber))
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStudioActiveMember(studioId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(charId)
+          && isValidCanonicalCharacter(incoming(), studioId, charId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().studioId == existing().studioId
+          && incoming().charId == existing().charId
+          && incoming().slotNumber == existing().slotNumber
+          && incoming().updatedAt == request.time
+          && (
+            isVideoAdmin(studioId)
+            || (
+              isStudioActiveMember(studioId)
+              && existing().createdByUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'honorificRole', 'visualDescription', 'attireRules', 'demeanorRules', 'imageUrl', 'additionalImageUrls', 'imageLabels', 'holoboxHeightCm', 'archived', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(charId)
+          && isVideoAdmin(studioId);
+      }
+
+      match /videos/{videoId} {
+        allow get: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(videoId)
+          && isStudioActiveMember(studioId);
+
+        allow list: if isVerifiedUser()
+          && resource.data.createdByUid == request.auth.uid;
+
+        // Create Rule 1: Owner, Video Admin, unlimited active contributor, or manual_upload/project_render (no getAfter on member/ledger)
+        allow create: if isVerifiedUser()
+          && (
+            !('creditsCost' in request.resource.data)
+            || request.resource.data.creditsCost == 0
+            || !('status' in request.resource.data)
+            || request.resource.data.status != 'generating'
+            || request.auth.token.email.lower() == 'hinduheritagehall@gmail.com'
+            || isVideoAdmin(studioId)
+          )
+          && isValidId(studioId)
+          && isValidId(videoId)
+          && isValidHeritageVideo(request.resource.data, studioId, videoId)
+          && request.resource.data.createdByUid == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/studios/$(studioId))
+          && (
+            (request.auth.token.email.lower() == 'hinduheritagehall@gmail.com' && isValidVideoInitialState(request.resource.data))
+            || canNonOwnerCreateVideoUnbilled(studioId, request.resource.data)
+          );
+
+        // Create Rule 2: Finite-credit active contributor paying via member_credits or legacy studio ledger
+        allow create: if isVerifiedUser()
+          && ('creditsCost' in request.resource.data)
+          && request.resource.data.creditsCost >= 1
+          && ('status' in request.resource.data)
+          && request.resource.data.status == 'generating'
+          && isValidId(studioId)
+          && isValidId(videoId)
+          && isValidHeritageVideo(request.resource.data, studioId, videoId)
+          && request.resource.data.createdByUid == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && exists(/databases/$(database)/documents/studios/$(studioId))
+          && canNonOwnerCreateVideoBilled(studioId, request.resource.data);
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(videoId)
+          && isValidHeritageVideo(incoming(), studioId, videoId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().studioId == existing().studioId
+          && incoming().videoId == existing().videoId
+          && incoming().seqNumber == existing().seqNumber
+          && incoming().ledgerEntryId == existing().ledgerEntryId
+          && incoming().creditsCost == existing().creditsCost
+          && incoming().updatedAt == request.time
+          && (
+            isOwner()
+            || canNonOwnerUpdateVideo(studioId, incoming(), existing())
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(videoId)
+          && (
+            isVideoAdmin(studioId)
+            || (isStudioActiveMember(studioId) && existing().createdByUid == request.auth.uid)
+          );
+      }
+
+      match /ledger/{entryId} {
+        allow get: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(entryId)
+          && isStudioActiveMember(studioId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(entryId)
+          && isValidCreditLedgerEntry(incoming(), studioId, entryId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/studios/$(studioId))
+          && (
+            (
+              isOwner()
+              && (
+                (incoming().entryType == 'pay_later_allocation' && entryId == 'txn_1' && incoming().seqNumber == 1)
+                || incoming().entryType == 'invoice_settlement'
+                || (incoming().entryType == 'video_deduction' && incoming().creditsDelta < 0 && incoming().amountUsd == 0)
+                || (incoming().entryType == 'failed_refund' && incoming().creditsDelta > 0 && incoming().creditsDelta <= 100 && incoming().amountUsd == 0)
+              )
+            )
+            || canNonOwnerCreateLedger(studioId, incoming())
+          );
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(entryId)
+          && isCoreAdmin(studioId)
+          && (existing().entryType == 'pay_later_allocation' || existing().entryType == 'invoice_settlement');
+      }
+
+      match /projects/{projectId} {
+        allow get: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(projectId)
+          && isStudioActiveMember(studioId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(projectId)
+          && isValidVideoProject(incoming(), studioId, projectId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/studios/$(studioId))
+          && (
+            isOwner()
+            || canNonOwnerCreateProject(studioId, incoming())
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(projectId)
+          && isValidVideoProject(incoming(), studioId, projectId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().studioId == existing().studioId
+          && incoming().projectId == existing().projectId
+          && incoming().seqNumber == existing().seqNumber
+          && incoming().updatedAt == request.time
+          && isStudioActiveMember(studioId);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(projectId)
+          && (
+            isVideoAdmin(studioId)
+            || (isStudioActiveMember(studioId) && existing().createdByUid == request.auth.uid)
+          );
+
+        match /clips/{clipId} {
+          allow get: if isVerifiedUser()
+            && isValidId(studioId)
+            && isValidId(projectId)
+            && isValidId(clipId)
+            && isStudioActiveMember(studioId);
+          allow list: if false;
+
+          allow create: if isVerifiedUser()
+            && isValidId(studioId)
+            && isValidId(projectId)
+            && isValidId(clipId)
+            && isValidProjectClip(incoming(), studioId, projectId, clipId)
+            && incoming().createdByUid == request.auth.uid
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && isStudioActiveMember(studioId)
+            && exists(/databases/$(database)/documents/studios/$(studioId)/projects/$(projectId));
+
+          // Update Rule 1: Owner, non-start edits/completion/failure, or unlimited active member clip start (ZERO getAfter)
+          allow update: if isVerifiedUser()
+            && (
+              !('ledgerEntryId' in request.resource.data)
+              || request.resource.data.ledgerEntryId != 'member_credits'
+              || !('status' in request.resource.data)
+              || request.resource.data.status != 'generating'
+              || resource.data.status == 'generating'
+              || request.auth.token.email.lower() == 'hinduheritagehall@gmail.com'
+            )
+            && isValidProjectClipUpdate(studioId, projectId, clipId)
+            && (
+              request.auth.token.email.lower() == 'hinduheritagehall@gmail.com'
+              || canNonOwnerUpdateProjectClipUnbilled(studioId, request.resource.data, resource.data)
+            );
+
+          // Update Rule 2: Finite-credit active contributor starting a clip with atomic member credit deduction
+          allow update: if isVerifiedUser()
+            && ('ledgerEntryId' in request.resource.data)
+            && request.resource.data.ledgerEntryId == 'member_credits'
+            && ('creditsCost' in request.resource.data)
+            && request.resource.data.creditsCost >= 1
+            && ('status' in request.resource.data)
+            && request.resource.data.status == 'generating'
+            && resource.data.status != 'generating'
+            && isValidProjectClipUpdate(studioId, projectId, clipId)
+            && canNonOwnerPayProjectClip(studioId, request.resource.data, resource.data);
+
+          allow delete: if isVerifiedUser()
+            && isValidId(studioId)
+            && isValidId(projectId)
+            && isValidId(clipId)
+            && isStudioActiveMember(studioId);
+        }
+      }
+
+      match /settings/{settingId} {
+        allow get: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(settingId)
+          && settingId == 'live_feed'
+          && isCoreAdmin(studioId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(settingId)
+          && settingId == 'live_feed'
+          && isValidLiveFeedConfig(incoming(), studioId, settingId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/studios/$(studioId))
+          && isOwner();
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(settingId)
+          && settingId == 'live_feed'
+          && isValidLiveFeedConfig(incoming(), studioId, settingId)
+          && incoming().studioId == existing().studioId
+          && incoming().settingId == existing().settingId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'host', 'monitorToken', 'kioskRatioPref', 'updatedByUid', 'updatedAt'
+          ])
+          && isOwner();
+
+        allow delete: if false;
+      }
+
+      match /control_locks/{lockId} {
+        allow get: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(lockId)
+          && lockId == 'live_feed'
+          && isCoreAdmin(studioId);
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(lockId)
+          && lockId == 'live_feed'
+          && isValidLiveFeedControlLock(incoming(), studioId, lockId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/studios/$(studioId))
+          && isCoreAdmin(studioId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(lockId)
+          && lockId == 'live_feed'
+          && isValidLiveFeedControlLock(incoming(), studioId, lockId)
+          && incoming().studioId == existing().studioId
+          && incoming().lockId == existing().lockId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'active', 'controllerUid', 'controllerName', 'sessionId', 'updatedAt'
+          ])
+          && isCoreAdmin(studioId)
+          && (
+            // Action 1: Acquire unlocked or expired (>45s stale) control lease
+            existing().active == false
+            || request.time > existing().updatedAt + duration.value(45, 's')
+            // Action 2: Current controller renews heartbeat or releases control
+            || existing().controllerUid == request.auth.uid
+            // Action 3: Studio Owner emergency takeover / force-release
+            || isOwner()
+          );
+
+        allow delete: if false;
+      }
+    }
+  }
+}

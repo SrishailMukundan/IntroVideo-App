@@ -1,0 +1,564 @@
+@import "tailwindcss";
+
+/*
+ * The temple look shared with the Bharat Heritage Live hologram and kiosk:
+ * carved stone, engraved brass and burgundy lacquer.
+ * Tailwind's stone and amber scales are retuned here, so every screen follows the theme.
+ */
+@theme {
+  --font-sans: Inter, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: Marcellus, Georgia, "Times New Roman", serif;
+  --font-mono: Inter, "Helvetica Neue", Arial, sans-serif;
+
+  /* Parchment to night */
+  --color-stone-50: #fffaf0;
+  --color-stone-100: #fbf1dc;
+  --color-stone-200: #f0e0c2;
+  --color-stone-300: #e6d3b1;
+  --color-stone-400: #c9b48e;
+  --color-stone-500: #a89069;
+  --color-stone-600: #7d6342;
+  --color-stone-700: #4c2a20;
+  --color-stone-800: #33130f;
+  --color-stone-900: #210b0d;
+  --color-stone-950: #0f0405;
+
+  /* Brass, then burgundy lacquer for filled controls */
+  --color-amber-50: #fff6df;
+  --color-amber-100: #fdeabf;
+  --color-amber-200: #f8dfa0;
+  --color-amber-300: #f3cf86;
+  --color-amber-400: #e3b65f;
+  --color-amber-500: #d9a74c;
+  --color-amber-600: #8d2c3b;
+  --color-amber-700: #7c2434;
+  --color-amber-800: #6a1d2b;
+  --color-amber-900: #4d1420;
+  --color-amber-950: #3a0f18;
+}
+
+@property --sheen {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 20deg;
+}
+
+:root {
+  color-scheme: dark;
+  --temple-display: Marcellus, Georgia, "Times New Roman", serif;
+  --temple-script: "Tiro Devanagari Sanskrit", "Kohinoor Devanagari", "Noto Serif Devanagari", serif;
+  --gold-bright: #f8dfa0;
+  --gold: #d9a74c;
+  --gold-deep: #8b5a1d;
+  --burgundy: #7c2434;
+  --burgundy-deep: #4d1420;
+  --night: #090203;
+  --parchment: #fbf1dc;
+  --soft: #e6d3b1;
+  --gold-line: linear-gradient(160deg, #f1d594, #8b5a1d 38%, #d9a74c 62%, #6d4315);
+  --gold-ring: conic-gradient(from var(--sheen), var(--gold-deep), var(--gold-bright) 9%, var(--gold) 20%, var(--gold-deep) 46%, var(--gold) 58%, var(--gold-bright) 64%, var(--gold-deep) 82%);
+  --face-burgundy: linear-gradient(180deg, #8d2c3b 0%, var(--burgundy) 40%, var(--burgundy-deep) 100%);
+  --face-gold: linear-gradient(180deg, #fbe8b4 0%, #e3b65f 48%, #b97f2f 100%);
+  --face-quiet: linear-gradient(180deg, #2b1012, #150708);
+  --u: clamp(15px, 1.8vmin, 21px);
+  --nav: calc(var(--u) * 4.5);
+}
+
+/* ---------- Page ---------- */
+html {
+  background: var(--night);
+  color: var(--parchment);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+body {
+  margin: 0;
+  min-height: 100dvh;
+}
+h1,
+h2,
+h3,
+h4 {
+  color: #fff3d6;
+  font-family: var(--temple-display);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-wrap: balance;
+}
+select option {
+  background: #1d090b;
+  color: var(--parchment);
+}
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 3px solid var(--gold-bright);
+  outline-offset: 3px;
+}
+* {
+  scrollbar-color: rgba(217, 167, 76, 0.45) rgba(18, 5, 6, 0.6);
+}
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+.gilded {
+  color: var(--gold-bright);
+  background: linear-gradient(180deg, #fff6df 14%, #f3cf86 56%, #b97f33 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* ---------- The temple behind every page ---------- */
+.temple-backdrop {
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--night);
+}
+.temple-backdrop canvas {
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 1.1s ease;
+}
+.temple-backdrop.is-ready canvas {
+  opacity: 1;
+}
+.temple-backdrop.is-flat {
+  background: var(--night) url("/assets/temple/corridor.jpg") center bottom / cover no-repeat;
+}
+.temple-backdrop.is-flat canvas {
+  display: none;
+}
+/* Shadow gathers at the edges, and deepens behind work pages so words stay easy to read. */
+.temple-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(transparent 76%, rgba(9, 2, 3, 0.8) 95%, var(--night)),
+    radial-gradient(ellipse 96% 92% at 50% 46%, transparent 55%, rgba(9, 2, 3, 0.6));
+  transition: background-color 0.9s ease;
+}
+.temple-backdrop.is-inside::after {
+  background-color: rgba(9, 2, 3, 0.64);
+}
+/* ---------- Header ---------- */
+.temple-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 14px clamp(16px, 3vw, 40px) 0;
+}
+.temple-wordmark {
+  min-height: 44px;
+  color: var(--gold-bright);
+  font: 400 20px/1.2 var(--temple-display);
+  cursor: pointer;
+}
+.temple-header-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 18px;
+  border: 1.5px solid #8a6c5e;
+  border-radius: 10px;
+  color: #f4e8dc;
+  background: rgba(24, 8, 10, 0.72);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font: 400 15px/1.2 var(--temple-display);
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+.temple-header-action:hover {
+  background: rgba(63, 26, 29, 0.8);
+  border-color: rgba(217, 167, 76, 0.72);
+  color: #fff6e6;
+}
+
+/* ---------- Pages ---------- */
+.temple-page {
+  padding-top: 12px;
+  padding-bottom: 40px;
+  animation: temple-arrive 0.7s ease;
+}
+.temple-page.has-nav {
+  padding-bottom: calc(var(--nav) + 48px);
+}
+@keyframes temple-arrive {
+  from {
+    opacity: 0;
+  }
+}
+/* ---------- Entrance ---------- */
+.temple-gate {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: calc(var(--u) * 1.8);
+  min-height: calc(100dvh - 115px);
+  padding-inline: clamp(0px, 2vw, 32px);
+}
+.has-nav .temple-gate {
+  min-height: calc(100dvh - var(--nav) - 122px);
+}
+.gate-heading {
+  display: grid;
+  justify-items: start;
+  gap: calc(var(--u) * 1.1);
+  width: min(48%, 680px);
+}
+.gate-om {
+  padding: 0.1em 0 0.14em;
+  font: 400 calc(var(--u) * 3.6) / 1.2 var(--temple-script);
+}
+.gate-heading h1 {
+  margin: 0;
+  color: var(--parchment);
+  font-size: clamp(38px, calc(var(--u) * 3.9), 84px);
+  line-height: 1.06;
+}
+.gate-heading p {
+  margin: 0;
+  max-width: 32em;
+  color: var(--soft);
+  font-size: max(16px, calc(var(--u) * 1.12));
+  line-height: 1.55;
+}
+.gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.gate-error {
+  flex-basis: 100%;
+  max-width: 44em;
+  margin: 0;
+  color: #ffb4a8;
+  font-size: 15px;
+}
+
+/* ---------- Navigation: clean rectangular tabs ---------- */
+.temple-nav {
+  position: fixed;
+  z-index: 30;
+  inset: auto 0 0;
+  padding-top: 32px;
+  border-bottom: 1px solid #3a231c;
+  background: linear-gradient(transparent, rgba(9, 2, 3, 0.9) 55%, var(--night));
+  pointer-events: none;
+}
+.temple-nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: safe center;
+  gap: clamp(6px, 0.9vw, 12px);
+  height: var(--nav);
+  padding: 6px 12px 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  pointer-events: auto;
+}
+.nav-arch {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 4px;
+  flex: 0 1 calc(var(--u) * 8.4);
+  min-width: 96px;
+  height: 100%;
+  padding: 6px 12px;
+  border: 1.5px solid #8a6c5e;
+  border-radius: 10px;
+  color: #d8c8bc;
+  background: rgba(24, 8, 10, 0.72);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font: 400 max(13px, calc(var(--u) * 0.85)) / 1.15 var(--temple-display);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color 0.2s ease, transform 0.2s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.temple-icon {
+  width: calc(var(--u) * 1.45);
+  height: calc(var(--u) * 1.45);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.nav-arch:hover {
+  color: #fff6e6;
+  border-color: rgba(217, 167, 76, 0.65);
+  background: rgba(54, 19, 23, 0.8);
+}
+.nav-arch[aria-current="page"] {
+  transform: translateY(-2px);
+  color: #fff6e6;
+  border-color: rgba(232, 196, 134, 0.85);
+  background: linear-gradient(180deg, rgba(84, 24, 34, 0.72), rgba(28, 9, 12, 0.82));
+  box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.22), 0 6px 20px rgba(9, 2, 3, 0.45);
+}
+.nav-arch:active {
+  filter: brightness(1.12);
+}
+.nav-arch:focus-visible {
+  outline-offset: -4px;
+}
+
+/* ---------- Buttons ---------- */
+.temple-button,
+.liquid-btn-primary,
+.liquid-btn-dark,
+.liquid-btn-secondary,
+.liquid-studio-root :is(button, a):is(.bg-amber-900, .bg-stone-900) {
+  position: relative;
+  border: 1.5px solid #8a6c5e;
+  border-radius: 12px;
+  color: #f4e8dc;
+  background: rgba(24, 8, 10, 0.72);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.1);
+  font-family: var(--temple-display);
+  font-size: max(15px, 1em);
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.18s ease, background 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+.temple-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: max(58px, calc(var(--u) * 3.6));
+  padding: 12px calc(var(--u) * 2);
+  border-radius: 13px;
+  font-size: max(17px, calc(var(--u) * 1.08));
+  line-height: 1.2;
+}
+.temple-button.is-gold,
+.liquid-btn-primary {
+  background: linear-gradient(180deg, rgba(74, 22, 31, 0.66), rgba(24, 8, 10, 0.78));
+  color: #fff3d6;
+  border-color: rgba(217, 167, 76, 0.74);
+  box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.22);
+}
+.liquid-btn-dark,
+.liquid-btn-secondary,
+.liquid-studio-root :is(button, a).bg-stone-900 {
+  background: rgba(24, 8, 10, 0.72);
+  color: #f4e8dc;
+  border-color: #8a6c5e;
+}
+@media (hover: hover) {
+  :is(.temple-button, .liquid-btn-dark, .liquid-btn-secondary):hover:not(:disabled) {
+    background: rgba(63, 26, 29, 0.8);
+    border-color: rgba(217, 167, 76, 0.72);
+    color: #fff6e6;
+  }
+  :is(.temple-button.is-gold, .liquid-btn-primary):hover:not(:disabled) {
+    background: linear-gradient(180deg, rgba(102, 31, 43, 0.76), rgba(38, 12, 16, 0.84));
+    border-color: rgba(248, 223, 160, 0.9);
+    color: #ffffff;
+    box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.3);
+  }
+}
+:is(.temple-button, .liquid-btn-primary, .liquid-btn-dark, .liquid-btn-secondary):active:not(:disabled) {
+  transform: scale(0.97);
+}
+:is(.temple-button, .liquid-btn-primary, .liquid-btn-dark, .liquid-btn-secondary):disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+@keyframes temple-sheen {
+  to {
+    --sheen: 380deg;
+  }
+}
+
+/* ---------- Lacquered panels ---------- */
+.liquid-glass,
+.liquid-glass-interactive,
+.liquid-studio-root :is(section, form, article).bg-white,
+.liquid-studio-root div.bg-white.border:not(.holobox-pure-canvas) {
+  border: 2px solid transparent;
+  border-radius: 16px;
+  background:
+    linear-gradient(180deg, rgba(48, 15, 19, 0.94), rgba(16, 5, 7, 0.96)) padding-box,
+    linear-gradient(160deg, rgba(241, 213, 148, 0.72), rgba(139, 90, 29, 0.5) 38%, rgba(217, 167, 76, 0.6) 62%, rgba(109, 67, 21, 0.5)) border-box;
+}
+.liquid-glass-interactive {
+  background:
+    radial-gradient(ellipse 90% 70% at 50% 0, #571b28, transparent) padding-box,
+    linear-gradient(180deg, #2b0e12, #100506) padding-box,
+    var(--gold-ring) border-box;
+  transition: filter 0.25s ease, transform 0.18s ease;
+}
+@media (hover: hover) {
+  .liquid-glass-interactive:hover {
+    filter: brightness(1.16);
+    animation: temple-sheen 2.6s linear infinite;
+  }
+}
+.liquid-glass-interactive:active {
+  transform: scale(0.99);
+}
+.liquid-glass-warm,
+.liquid-glass-bar {
+  border: 1px solid rgba(217, 167, 76, 0.42);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(64, 21, 27, 0.9), rgba(28, 9, 11, 0.94));
+}
+.liquid-studio-root :is(button, a).bg-white.border {
+  border: 1.5px solid #8a6c5e;
+  border-radius: 10px;
+  background: rgba(24, 8, 10, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* ---------- Tabs, icons, fields ---------- */
+.liquid-segmented {
+  padding: 3px;
+  border: 1.5px solid #8a6c5e;
+  border-radius: 12px;
+  background: rgba(14, 4, 5, 0.72);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.liquid-segment-active {
+  border: 1.5px solid rgba(217, 167, 76, 0.74);
+  border-radius: 9px;
+  color: #fff6e6;
+  background: linear-gradient(180deg, rgba(78, 24, 34, 0.7), rgba(28, 9, 12, 0.8));
+  box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.2);
+}
+.liquid-icon-well {
+  border: 1px solid var(--gold);
+  border-radius: 10px;
+  color: var(--gold-bright);
+  background: radial-gradient(ellipse at 50% 100%, #a8552a, #4b1620 58%, #21090c);
+}
+@layer base {
+  .liquid-studio-root input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]),
+  .liquid-studio-root textarea,
+  .liquid-studio-root select {
+    padding: 0.5rem 0.875rem;
+    line-height: 1.45;
+  }
+}
+@layer components {
+  .liquid-input,
+  .liquid-studio-root input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]),
+  .liquid-studio-root textarea,
+  .liquid-studio-root select {
+    border: 1px solid #80592a;
+    border-radius: 9px;
+    color: var(--parchment);
+    background-color: rgba(14, 4, 5, 0.82);
+  }
+  .liquid-studio-root :is(input, textarea)::placeholder {
+    color: #a08863;
+  }
+  .liquid-input:focus,
+  .liquid-studio-root :is(input, textarea, select):focus {
+    border-color: var(--gold-bright);
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(248, 223, 160, 0.2);
+  }
+}
+.liquid-studio-root thead tr {
+  background: rgba(77, 20, 32, 0.6);
+}
+
+/* ---------- Notices ---------- */
+.liquid-banner-ok,
+.liquid-banner-warn,
+.liquid-banner-err {
+  border: 1px solid;
+  border-radius: 12px;
+}
+.liquid-banner-ok {
+  border-color: rgba(134, 190, 140, 0.55);
+  color: #dcf3dc;
+  background: rgba(15, 48, 32, 0.94);
+}
+.liquid-banner-warn {
+  border-color: rgba(227, 182, 95, 0.65);
+  color: #fdeabf;
+  background: rgba(77, 43, 12, 0.94);
+}
+.liquid-banner-err {
+  border-color: rgba(240, 120, 104, 0.6);
+  color: #ffdcd5;
+  background: rgba(98, 18, 20, 0.94);
+}
+
+/* The hologram preview must stay pure white, never tinted. */
+.holobox-pure-canvas {
+  background-color: #fff;
+}
+.holobox-pure-canvas :is(.text-stone-300, .text-stone-400, .text-stone-500, .text-stone-600) {
+  color: #6b4a2a;
+}
+
+/* ---------- Tall and narrow screens ---------- */
+@media (max-aspect-ratio: 1/1) {
+  :root {
+    --u: clamp(15px, 2.2vmin, 24px);
+  }
+  /* The entrance words sit over the tower here, so the sky darkens behind them. */
+  .temple-backdrop:not(.is-inside)::after {
+    background:
+      linear-gradient(rgba(9, 2, 3, 0.86) 30%, rgba(9, 2, 3, 0.6) 40%, transparent 54%),
+      linear-gradient(transparent 76%, rgba(9, 2, 3, 0.8) 95%, var(--night));
+  }
+  .temple-gate {
+    align-content: space-between;
+    justify-items: center;
+    padding-block: calc(var(--u) * 1.4);
+  }
+  .gate-heading {
+    justify-items: center;
+    width: auto;
+    text-align: center;
+  }
+  .gate-heading h1 {
+    font-size: clamp(34px, 7.4vw, 84px);
+  }
+  .gate-actions {
+    justify-content: center;
+  }
+  .gate-error {
+    text-align: center;
+  }
+}
+@media (max-width: 560px) {
+  :root {
+    --nav: 72px;
+  }
+  .nav-arch {
+    min-width: 82px;
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

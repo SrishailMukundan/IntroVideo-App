@@ -1,0 +1,1076 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Verified email address of the administrator."
+        },
+        "grantedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who granted access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin privilege was granted."
+        }
+      },
+      "required": ["uid", "email", "grantedByUid", "createdAt"]
+    },
+    "StudioWorkspace": {
+      "title": "StudioWorkspace",
+      "description": "Master Hindu Heritage Hall studio configuration, sequence counters, and guardrail settings.",
+      "type": "object",
+      "properties": {
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Canonical studio identifier (hhh-main)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Display name of the Heritage Hall studio."
+        },
+        "templeName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Parent temple institution name."
+        },
+        "creditBalance": {
+          "type": "integer",
+          "description": "Left over from billing, which has been removed. No longer used."
+        },
+        "totalCreditsAllocated": {
+          "type": "integer",
+          "description": "Left over from billing. No longer used."
+        },
+        "totalCreditsUsed": {
+          "type": "integer",
+          "description": "Left over from billing. No longer used."
+        },
+        "deferredBalanceUsd": {
+          "type": "integer",
+          "description": "Pay-later temple invoice balance in whole USD."
+        },
+        "billingMode": {
+          "type": "string",
+          "enum": ["pay_later_invoice", "prepaid_grant"],
+          "description": "Left over from billing. No longer used."
+        },
+        "maxMembers": {
+          "type": "integer",
+          "description": "Expandable capacity ceiling for authorized studio contributors (up to 500)."
+        },
+        "activeMemberCount": {
+          "type": "integer",
+          "description": "Current count of active authorized members."
+        },
+        "characterCount": {
+          "type": "integer",
+          "description": "Highest character slot sequence allocated (unlimited sequential slots)."
+        },
+        "latestVideoSeq": {
+          "type": "integer",
+          "description": "Sequential counter for deterministic video document IDs."
+        },
+        "latestLedgerSeq": {
+          "type": "integer",
+          "description": "Left over from billing. No longer used."
+        },
+        "latestProjectSeq": {
+          "type": "integer",
+          "description": "Optional sequential counter for deterministic multi-scene video project IDs."
+        },
+        "strictGuardrailsEnabled": {
+          "type": "boolean",
+          "description": "Whether strict curatorial and scriptural policy enforcement is locked on."
+        },
+        "mandatoryStyleDirective": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 600,
+          "description": "Temple-wide visual and cultural directive injected into every video generation."
+        },
+        "restrictedTerms": {
+          "type": "array",
+          "description": "Bounded list (max 25) of custom blocked keywords set by Temple curators."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the founding administrator."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "studioId",
+        "name",
+        "templeName",
+        "creditBalance",
+        "totalCreditsAllocated",
+        "totalCreditsUsed",
+        "deferredBalanceUsd",
+        "billingMode",
+        "maxMembers",
+        "activeMemberCount",
+        "characterCount",
+        "latestVideoSeq",
+        "latestLedgerSeq",
+        "strictGuardrailsEnabled",
+        "mandatoryStyleDirective",
+        "restrictedTerms",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudioMember": {
+      "title": "StudioMember",
+      "description": "Authorized member entry keyed by normalized email slug for O(1) security rule lookup.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Normalized email identifier."
+        },
+        "seatNumber": {
+          "type": "integer",
+          "description": "Assigned roster slot index (1 to 500)."
+        },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent studio ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Authorized lowercase Google email address (isolated PII)."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Member full name or seva role title."
+        },
+        "locationLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Remote location or chapter (e.g. Livermore CA, Bengaluru, London)."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["core_admin", "admin", "contributor"],
+          "description": "Studio permission tier (core_admin, admin, contributor). Only Owner (hinduheritagehall@gmail.com) can change member roles."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"],
+          "description": "Membership status; revoked immediately blocks access."
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID who authorized this member."
+        },
+        "creditBalance": {
+          "type": "integer",
+          "description": "Optional remaining video generation credits allotted to this member by an Admin (0 to 1,000,000)."
+        },
+        "creditsUsed": {
+          "type": "integer",
+          "description": "Optional cumulative video generation credits spent by this member (0 to 1,000,000)."
+        },
+        "unlimitedCredits": {
+          "type": "boolean",
+          "description": "Optional flag granting unlimited video generation credits. Defaults to unlimited for v_hologram until an Admin assigns a finite credit limit."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "memberId",
+        "seatNumber",
+        "studioId",
+        "email",
+        "displayName",
+        "locationLabel",
+        "role",
+        "status",
+        "addedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberSeatSlot": {
+      "title": "MemberSeatSlot",
+      "description": "Admin-only roster slot pointer linking slot indices to memberId slugs without list queries.",
+      "type": "object",
+      "properties": {
+        "seatNumber": {
+          "type": "integer",
+          "description": "Roster slot index between 1 and 500."
+        },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent studio ID."
+        },
+        "occupied": {
+          "type": "boolean",
+          "description": "Whether this seat is currently assigned to an active member."
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Linked memberId in /members/{memberId}, or 'unassigned'."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Public display name for roster summary."
+        },
+        "locationLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Remote city/region label."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["core_admin", "admin", "contributor", "none"],
+          "description": "Assigned role (core_admin, admin, contributor, or none for open seats)."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID who updated the seat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "seatNumber",
+        "studioId",
+        "occupied",
+        "memberId",
+        "displayName",
+        "locationLabel",
+        "role",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "CanonicalCharacter": {
+      "title": "CanonicalCharacter",
+      "description": "Canonical character profile with mandatory visual description and reference portrait enforced during video generation.",
+      "type": "object",
+      "properties": {
+        "charId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic sequential slot ID (char_1, char_2, ...)."
+        },
+        "slotNumber": {
+          "type": "integer",
+          "description": "Sequential character index starting from 1."
+        },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent studio ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Canonical character name."
+        },
+        "honorificRole": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Role in Hindu Heritage Hall narratives."
+        },
+        "visualDescription": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 800,
+          "description": "Mandatory physical appearance, age, tilak, and facial continuity rules."
+        },
+        "attireRules": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 500,
+          "description": "Mandatory traditional attire colors, fabrics, and accessories."
+        },
+        "demeanorRules": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 400,
+          "description": "Mandatory posture, gesture, and speaking demeanor."
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 200000,
+          "description": "Primary character portrait asset URL path or compact compressed data URI (<=200KB)."
+        },
+        "additionalImageUrls": {
+          "type": "array",
+          "description": "Optional bounded list (up to 3) of additional pose/configuration reference portrait data URIs (<=200KB each), enabling up to 4 total images per character safely within Firestore's 1MB document limit."
+        },
+        "imageLabels": {
+          "type": "array",
+          "description": "Optional bounded list (up to 4) of short pose/configuration labels (1-60 chars) corresponding to the character images."
+        },
+        "holoboxHeightCm": {
+          "type": "integer",
+          "description": "Optional target display height in cm (80-180) on the 190 cm 86-inch HoloBox transparent LCD for consistent life-size framing across all loops and plain-white videos."
+        },
+        "introVideoId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^([a-zA-Z0-9_\\-]{3,64})?$",
+          "description": "Optional admin-assigned Introduction Video ID (vid_N or proj_N) or empty string when explicitly unassigned."
+        },
+        "listeningVideoId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^([a-zA-Z0-9_\\-]{3,64})?$",
+          "description": "Optional admin-assigned Listening Video ID (vid_N) or empty string when explicitly unassigned."
+        },
+        "speakingVideoId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^([a-zA-Z0-9_\\-]{3,64})?$",
+          "description": "Optional admin-assigned Speaking Video ID (vid_N) or empty string when explicitly unassigned."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Whether character is hidden from active selection."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of creator."
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of creator (no PII)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "charId",
+        "slotNumber",
+        "studioId",
+        "name",
+        "honorificRole",
+        "visualDescription",
+        "attireRules",
+        "demeanorRules",
+        "imageUrl",
+        "archived",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HeritageVideo": {
+      "title": "HeritageVideo",
+      "description": "Generated Hindu Heritage Hall video record with character bindings, compliance audit metadata, and playback URL.",
+      "type": "object",
+      "properties": {
+        "videoId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic video ID (vid_0001..)."
+        },
+        "seqNumber": {
+          "type": "integer",
+          "description": "Sequential video number matching studio latestVideoSeq."
+        },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent studio ID."
+        },
+        "ledgerEntryId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "How the record was made: no_billing, manual_upload or project_render. Older videos hold a ledger ID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Curatorial scene title."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "puranic_storytelling",
+            "temple_architecture",
+            "festival_education",
+            "youth_dharma_parable",
+            "livermore_temple_history"
+          ],
+          "description": "Approved Hindu Heritage Hall thematic category."
+        },
+        "visualPreset": {
+          "type": "string",
+          "enum": [
+            "sandstone_deepam_cinema",
+            "classical_illustrated_scroll",
+            "museum_documentary",
+            "holobox_pure_white"
+          ],
+          "description": "Approved visual style guardrail."
+        },
+        "scenePrompt": {
+          "type": "string",
+          "minLength": 15,
+          "maxLength": 20000,
+          "description": "Validated scene action description."
+        },
+        "characterIds": {
+          "type": "array",
+          "description": "Bounded array (0 to 6) of selected CanonicalCharacter IDs."
+        },
+        "characterNames": {
+          "type": "array",
+          "description": "Bounded array (0 to 6) of selected CanonicalCharacter names."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["16:9", "9:16"],
+          "description": "Video frame aspect ratio."
+        },
+        "duration": {
+          "type": "string",
+          "enum": ["3s", "4s", "5s", "6s", "7s", "8s", "9s", "10s", "11s", "12s", "13s", "14s", "15s", "16s", "17s", "18s", "19s", "20s", "21s", "22s", "23s", "24s", "25s", "26s", "27s", "28s", "29s", "30s", "uploaded", "assembled"],
+          "description": "Video clip duration (3s state transition, 5s-15s clip), 'uploaded' for existing heritage videos, or 'assembled' for stitched multi-clip films."
+        },
+        "resolution": {
+          "type": "string",
+          "enum": ["720p", "1080p", "4k"],
+          "description": "Output resolution."
+        },
+        "creditsCost": {
+          "type": "integer",
+          "description": "Member credit cost deducted when generated by a finite-credit contributor (0 for admins, unlimited members, or manual uploads)."
+        },
+        "complianceNote": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 500,
+          "description": "Curatorial guardrail verification note."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["generating", "completed", "failed"],
+          "description": "Lifecycle status; terminal once completed or failed."
+        },
+        "videoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Server playback URL (/api/videos/stream/...) or HTTPS heritage video link."
+        },
+        "errorMessage": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Failure explanation if generation failed."
+        },
+        "clipKind": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "speaking",
+            "listening",
+            "transition_idle_to_listening",
+            "transition_listening_to_speaking",
+            "transition_speaking_to_listening",
+            "greeting_namaste",
+            "blessing_farewell",
+            "scene"
+          ],
+          "description": "Optional HoloBox avatar clip state or scene classification."
+        },
+        "variantIndex": {
+          "type": "integer",
+          "description": "Optional variant number (1 to 3) for randomized speaking/listening loop playback."
+        },
+        "scholarReviewStatus": {
+          "type": "string",
+          "enum": ["not_required", "pending_scholar_review", "approved", "needs_revision"],
+          "description": "Optional scholar verification status required for traditional mudra clips (Namaste greeting, Ashirvada blessing/farewell)."
+        },
+        "scholarReviewedBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Display name of the scholar or temple curator who reviewed the mudra clip."
+        },
+        "scholarReviewNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional curatorial or scriptural note recorded by the reviewing scholar."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of studio member who generated the video."
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of member (no email PII)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "videoId",
+        "seqNumber",
+        "studioId",
+        "ledgerEntryId",
+        "title",
+        "category",
+        "visualPreset",
+        "scenePrompt",
+        "characterIds",
+        "characterNames",
+        "aspectRatio",
+        "duration",
+        "resolution",
+        "creditsCost",
+        "complianceNote",
+        "status",
+        "videoUrl",
+        "errorMessage",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CreditLedgerEntry": {
+      "title": "CreditLedgerEntry",
+      "description": "Immutable shared credit pool transaction entry for video deductions, refunds, or temple credit allocations.",
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic ledger entry ID (txn_0001..)."
+        },
+        "seqNumber": {
+          "type": "integer",
+          "description": "Sequential ledger index."
+        },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent studio ID."
+        },
+        "entryType": {
+          "type": "string",
+          "enum": [
+            "video_deduction",
+            "failed_refund",
+            "pay_later_allocation",
+            "invoice_settlement"
+          ],
+          "description": "Type of credit pool event."
+        },
+        "creditsDelta": {
+          "type": "integer",
+          "description": "Signed credit change (-25 to +10000)."
+        },
+        "amountUsd": {
+          "type": "integer",
+          "description": "Associated USD invoice/payment amount if billing event, else 0."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Human-readable audit description."
+        },
+        "relatedVideoId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "Associated videoId if applicable, else empty."
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of member or admin who triggered the transaction."
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of actor (no PII)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "entryId",
+        "seqNumber",
+        "studioId",
+        "entryType",
+        "creditsDelta",
+        "amountUsd",
+        "summary",
+        "relatedVideoId",
+        "actorUid",
+        "actorName",
+        "createdAt"
+      ]
+    },
+    "VideoProject": {
+      "title": "VideoProject",
+      "description": "Multi-scene Hindu Heritage Hall film project assembled from short compliant video clips (~2 minutes or longer).",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seqNumber": { "type": "integer" },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "puranic_storytelling",
+            "temple_architecture",
+            "festival_education",
+            "youth_dharma_parable",
+            "livermore_temple_history"
+          ]
+        },
+        "visualPreset": {
+          "type": "string",
+          "enum": [
+            "sandstone_deepam_cinema",
+            "classical_illustrated_scroll",
+            "museum_documentary",
+            "holobox_pure_white"
+          ]
+        },
+        "aspectRatio": { "type": "string", "enum": ["16:9", "9:16"] },
+        "resolution": { "type": "string", "enum": ["720p", "1080p", "4k"] },
+        "targetDurationSec": { "type": "integer" },
+        "clipIds": { "type": "array" },
+        "latestClipSeq": { "type": "integer" },
+        "renderVersion": { "type": "integer" },
+        "renderedVideoUrl": { "type": "string", "maxLength": 500 },
+        "renderedDurationSec": { "type": "number" },
+        "publishedVideoId": { "type": "string", "maxLength": 64 },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "projectId",
+        "seqNumber",
+        "studioId",
+        "title",
+        "description",
+        "category",
+        "visualPreset",
+        "aspectRatio",
+        "resolution",
+        "targetDurationSec",
+        "clipIds",
+        "latestClipSeq",
+        "renderVersion",
+        "renderedVideoUrl",
+        "renderedDurationSec",
+        "publishedVideoId",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectClip": {
+      "title": "ProjectClip",
+      "description": "Individual short scene clip (5s-15s) inside a VideoProject with character pose locks, inbuilt editor trim/speed/volume/transition settings, and AI reprompt continuity.",
+      "type": "object",
+      "properties": {
+        "clipId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seqNumber": { "type": "integer" },
+        "projectId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "scenePrompt": { "type": "string", "minLength": 0, "maxLength": 20000 },
+        "editInstruction": { "type": "string", "minLength": 0, "maxLength": 800 },
+        "revisionCount": { "type": "integer" },
+        "interactionId": { "type": "string", "maxLength": 200 },
+        "characterPoseRefs": { "type": "array" },
+        "characterNames": { "type": "array" },
+        "duration": { "type": "string", "enum": ["3s", "4s", "5s", "6s", "7s", "8s", "9s", "10s", "11s", "12s", "13s", "14s", "15s", "16s", "17s", "18s", "19s", "20s", "21s", "22s", "23s", "24s", "25s", "26s", "27s", "28s", "29s", "30s"] },
+        "durationSec": { "type": "number" },
+        "trimStartSec": { "type": "number" },
+        "trimEndSec": { "type": "number" },
+        "playbackRate": { "type": "number" },
+        "volume": { "type": "integer" },
+        "transition": { "type": "string", "enum": ["cut", "fade", "crossfade"] },
+        "captionText": { "type": "string", "maxLength": 180 },
+        "creditsCost": { "type": "integer" },
+        "ledgerEntryId": { "type": "string", "maxLength": 64 },
+        "complianceNote": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["draft", "generating", "completed", "failed"] },
+        "videoUrl": { "type": "string", "maxLength": 500 },
+        "errorMessage": { "type": "string", "maxLength": 400 },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clipId",
+        "seqNumber",
+        "projectId",
+        "studioId",
+        "title",
+        "scenePrompt",
+        "editInstruction",
+        "revisionCount",
+        "interactionId",
+        "characterPoseRefs",
+        "characterNames",
+        "duration",
+        "durationSec",
+        "trimStartSec",
+        "trimEndSec",
+        "playbackRate",
+        "volume",
+        "transition",
+        "captionText",
+        "creditsCost",
+        "ledgerEntryId",
+        "complianceNote",
+        "status",
+        "videoUrl",
+        "errorMessage",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LiveFeedConfig": {
+      "title": "LiveFeedConfig",
+      "description": "Owner-managed live kiosk & hologram monitoring endpoint settings (read-only for Core Admins, writable strictly by Studio Owner).",
+      "type": "object",
+      "properties": {
+        "settingId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic settings document identifier ('live_feed')."
+        },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent studio identifier ('hhh-main')."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Tailscale Serve HTTPS host:port for teamhd (e.g. hhhhologram.tailc77a60.ts.net:8444)."
+        },
+        "monitorToken": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Shared WebSocket & reboot authorization token configured on teamhd."
+        },
+        "kioskRatioPref": {
+          "type": "string",
+          "enum": ["16:9", "16:10", "9:16"],
+          "description": "Default Kiosk display aspect ratio prior to live framebuffer auto-sizing."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the Studio Owner who saved the configuration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "settingId",
+        "studioId",
+        "host",
+        "monitorToken",
+        "kioskRatioPref",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "LiveFeedControlLock": {
+      "title": "LiveFeedControlLock",
+      "description": "Single-controller mutual-exclusion lease for interactive Hologram & Kiosk remote control.",
+      "type": "object",
+      "properties": {
+        "lockId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic control lock identifier ('live_feed')."
+        },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent studio identifier ('hhh-main')."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether interactive remote control is currently held."
+        },
+        "controllerUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Firebase Auth UID of the active controller, or empty when released."
+        },
+        "controllerName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Display name of the active controller (no email PII), or empty when released."
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Per-tab random session token preventing simultaneous control from two tabs."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server heartbeat timestamp used to expire stale leases after 45 seconds."
+        }
+      },
+      "required": [
+        "lockId",
+        "studioId",
+        "active",
+        "controllerUid",
+        "controllerName",
+        "sessionId",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin registry keyed by Firebase Auth UID."
+    },
+    "/studios/{studioId}": {
+      "schema": { "$ref": "#/entities/StudioWorkspace" },
+      "description": "Master Hindu Heritage Hall studio state and policy configuration."
+    },
+    "/studios/{studioId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/StudioMember" },
+      "description": "Private authorized member allowlist keyed by normalized email slug (isolated PII)."
+    },
+    "/studios/{studioId}/seats/{seatId}": {
+      "schema": { "$ref": "#/entities/MemberSeatSlot" },
+      "description": "Admin-only roster slot index for deterministic membership management."
+    },
+    "/studios/{studioId}/characters/{charId}": {
+      "schema": { "$ref": "#/entities/CanonicalCharacter" },
+      "description": "Canonical Heritage Hall characters with mandatory visual/wardrobe descriptions and portraits."
+    },
+    "/studios/{studioId}/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/HeritageVideo" },
+      "description": "Generated AI heritage videos linked to selected characters."
+    },
+    "/studios/{studioId}/ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/CreditLedgerEntry" },
+      "description": "Immutable transaction log for shared credit usage, refunds, and pay-later billing."
+    },
+    "/studios/{studioId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/VideoProject" },
+      "description": "Multi-scene Hindu Heritage Hall film projects assembled from short compliant clips."
+    },
+    "/studios/{studioId}/projects/{projectId}/clips/{clipId}": {
+      "schema": { "$ref": "#/entities/ProjectClip" },
+      "description": "Individual short scene clips with character pose locks, editor settings, and AI reprompt lineage."
+    },
+    "/studios/{studioId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/LiveFeedConfig" },
+      "description": "Owner-writable, Core-Admin-readable live monitoring connection settings."
+    },
+    "/studios/{studioId}/control_locks/{lockId}": {
+      "schema": { "$ref": "#/entities/LiveFeedControlLock" },
+      "description": "Single-controller mutual-exclusion lease for Live Feed interactive control."
+    }
+  }
+}

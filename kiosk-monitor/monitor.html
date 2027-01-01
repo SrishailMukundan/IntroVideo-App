@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Feed · Bharat Heritage Live</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Marcellus&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --night: #090203;
+      --parchment: #fbf1dc;
+      --soft: #e6d3b1;
+      --gold-bright: #f8dfa0;
+      --gold: #d9a74c;
+      --emerald: #34d399;
+      --red: #f87171;
+      --temple-display: Marcellus, Georgia, "Times New Roman", serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background:
+        radial-gradient(ellipse 96% 92% at 50% 46%, rgba(77, 20, 32, 0.22), transparent 62%),
+        var(--night);
+      color: var(--parchment);
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 24px;
+      background: rgba(16, 5, 7, 0.82);
+      border-bottom: 1px solid rgba(217, 167, 76, 0.28);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    .title-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-family: var(--temple-display);
+      font-size: 20px;
+      font-weight: 400;
+      color: var(--gold-bright);
+    }
+    .meta {
+      font-size: 12px;
+      color: var(--soft);
+      opacity: 0.78;
+    }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--red);
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 40px;
+      padding: 8px 18px;
+      border-radius: 10px;
+      border: 1.5px solid #8a6c5e;
+      background: rgba(24, 8, 10, 0.72);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.1);
+      color: #f4e8dc;
+      font-family: var(--temple-display);
+      font-size: 14px;
+      font-weight: 400;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.18s ease;
+    }
+    button:hover {
+      background: rgba(63, 26, 29, 0.8);
+      border-color: rgba(217, 167, 76, 0.72);
+      color: #fff6e6;
+    }
+    button.primary {
+      background: linear-gradient(180deg, rgba(74, 22, 31, 0.66), rgba(24, 8, 10, 0.78));
+      border-color: rgba(217, 167, 76, 0.74);
+      color: #fff3d6;
+      box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.22);
+    }
+    button.primary:hover {
+      background: linear-gradient(180deg, rgba(102, 31, 43, 0.76), rgba(38, 12, 16, 0.84));
+      border-color: rgba(248, 223, 160, 0.9);
+      color: #ffffff;
+    }
+    button:active { transform: scale(0.97); }
+    main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: 16px;
+    }
+    .viewer-shell {
+      position: relative;
+      flex: 1;
+      min-height: 70vh;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 2px solid transparent;
+      background:
+        linear-gradient(180deg, rgba(18, 5, 7, 0.96), rgba(9, 2, 3, 0.98)) padding-box,
+        linear-gradient(160deg, rgba(241, 213, 148, 0.72), rgba(139, 90, 29, 0.5) 38%, rgba(217, 167, 76, 0.6) 62%, rgba(109, 67, 21, 0.5)) border-box;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #screen-container {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: rgba(9, 2, 3, 0.88);
+      text-align: center;
+      z-index: 5;
+    }
+    #overlay.hidden { display: none; }
+    .overlay-card {
+      max-width: 460px;
+      padding: 28px;
+      border-radius: 16px;
+      border: 2px solid transparent;
+      background:
+        linear-gradient(180deg, rgba(48, 15, 19, 0.94), rgba(16, 5, 7, 0.96)) padding-box,
+        linear-gradient(160deg, rgba(241, 213, 148, 0.72), rgba(139, 90, 29, 0.5) 38%, rgba(217, 167, 76, 0.6) 62%, rgba(109, 67, 21, 0.5)) border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      align-items: center;
+    }
+    .overlay-card h2 {
+      margin: 0;
+      font-family: var(--temple-display);
+      font-size: 20px;
+      font-weight: 400;
+      color: #fff3d6;
+    }
+    .overlay-card p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--soft);
+      line-height: 1.55;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title-group">
+      <h1>Bharat Heritage Live · Live Feed</h1>
+      <span class="meta">teamhd · Display :0</span>
+      <span class="status" id="status-wrap">
+        <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+        <span id="status-text">DISCONNECTED</span>
+      </span>
+    </div>
+    <div class="controls">
+      <button type="button" id="btn-viewonly">Mode: View Only</button>
+      <button type="button" class="primary" id="btn-reconnect">Reconnect</button>
+      <button type="button" id="btn-fullscreen">Fullscreen</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="viewer-shell" id="viewer-shell">
+      <div id="screen-container"></div>
+      <div id="overlay">
+        <div class="overlay-card">
+          <h2 id="overlay-title">Connecting to Display :0...</h2>
+          <p id="overlay-msg">Establishing encrypted WebSocket stream via /management/monitor/websockify.</p>
+          <button type="button" class="primary" id="btn-overlay-retry">Reconnect Now</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script type="module">
+    import RFB from '/management/monitor/novnc/core/rfb.js';
+
+    const viewerShell = document.getElementById('viewer-shell');
+    const screenContainer = document.getElementById('screen-container');
+    const overlay = document.getElementById('overlay');
+    const overlayTitle = document.getElementById('overlay-title');
+    const overlayMsg = document.getElementById('overlay-msg');
+    const statusText = document.getElementById('status-text');
+    const statusDot = document.getElementById('status-dot');
+    const btnViewOnly = document.getElementById('btn-viewonly');
+    const btnReconnect = document.getElementById('btn-reconnect');
+    const btnOverlayRetry = document.getElementById('btn-overlay-retry');
+    const btnFullscreen = document.getElementById('btn-fullscreen');
+
+    const RETRY_DELAYS = [3, 6, 10, 15];
+    let rfb = null;
+    let viewOnly = true;
+    let retryAttempt = 0;
+    let retryTimer = null;
+
+    function setStatus(state, title, message) {
+      statusText.textContent = state;
+      if (state === 'CONNECTED') {
+        statusText.style.color = '#34d399';
+        statusDot.style.background = '#34d399';
+        overlay.classList.add('hidden');
+      } else if (state === 'CONNECTING') {
+        statusText.style.color = '#f3cf86';
+        statusDot.style.background = '#f3cf86';
+        overlayTitle.textContent = title || 'Connecting to Display :0...';
+        overlayMsg.textContent = message || 'Establishing encrypted WebSocket stream.';
+        overlay.classList.remove('hidden');
+      } else {
+        statusText.style.color = '#f87171';
+        statusDot.style.background = '#f87171';
+        overlayTitle.textContent = title || 'Live Screen Feed Unavailable';
+        overlayMsg.textContent = message || 'Verify x11vnc-hologram and websockify-hologram services on teamhd.';
+        overlay.classList.remove('hidden');
+      }
+    }
+
+    function connect(resetRetries = false) {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (resetRetries) retryAttempt = 0;
+      if (rfb) {
+        try { rfb.disconnect(); } catch {}
+        rfb = null;
+      }
+      screenContainer.replaceChildren();
+      setStatus('CONNECTING');
+
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${wsProto}//${window.location.host}/management/monitor/websockify`;
+
+      try {
+        rfb = new RFB(screenContainer, wsUrl, { shared: true });
+        rfb.scaleViewport = true;
+        rfb.resizeSession = false;
+        rfb.clipViewport = false;
+        rfb.viewOnly = viewOnly;
+        rfb.background = '#090203';
+        rfb.qualityLevel = 6;
+        rfb.compressionLevel = 2;
+
+        rfb.addEventListener('connect', () => {
+          retryAttempt = 0;
+          setStatus('CONNECTED');
+        });
+
+        rfb.addEventListener('disconnect', (ev) => {
+          rfb = null;
+          const delaySec = RETRY_DELAYS[Math.min(retryAttempt, RETRY_DELAYS.length - 1)];
+          retryAttempt += 1;
+          setStatus(
+            'DISCONNECTED',
+            'Live Screen Feed Disconnected',
+            ev.detail && ev.detail.clean
+              ? `Session closed. Reconnecting automatically in ${delaySec}s...`
+              : `Unable to reach physical display :0. Retrying in ${delaySec}s...`
+          );
+          retryTimer = setTimeout(() => connect(false), delaySec * 1000);
+        });
+      } catch (err) {
+        setStatus('DISCONNECTED', 'Viewer Initialization Error', err && err.message ? err.message : 'Unable to start noVNC client.');
+      }
+    }
+
+    btnViewOnly.addEventListener('click', () => {
+      viewOnly = !viewOnly;
+      btnViewOnly.textContent = viewOnly ? 'Mode: View Only' : 'Mode: Interactive';
+      if (rfb) rfb.viewOnly = viewOnly;
+    });
+
+    btnReconnect.addEventListener('click', () => connect(true));
+    btnOverlayRetry.addEventListener('click', () => connect(true));
+    btnFullscreen.addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        viewerShell.requestFullscreen?.();
+      } else {
+        document.exitFullscreen?.();
+      }
+    });
+
+    connect(true);
+  </script>
+</body>
+</html>

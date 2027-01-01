@@ -1,0 +1,6 @@
+{
+  "name": "Hindu Heritage Hall Studio: Livermore Shiva-Vishnu Temple",
+  "description": "Private AI video studio for the Hindu Heritage Hall at Livermore Shiva-Vishnu Temple with a canonical character catalog, cultural guardrails, and video generation.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

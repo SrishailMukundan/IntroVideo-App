@@ -1,0 +1,328 @@
+/*
+ * Bharat Heritage Live — Studio Evening Temple UI Sync
+ * Matches Hindu Heritage Hall Studio identically across Hologram & Kiosk:
+ * - Evening night-sky palette (#090203) & Marcellus / Tiro Devanagari Sanskrit / Inter typography
+ * - Translucent dark-lacquer glass buttons matching Studio's "Sign Out" & toolbar buttons
+ *   (frosted dark obsidian glass, crisp warm border, generous rounded corners — zero solid fills)
+ * - Clean rectangular translucent navigation tabs (.nav-arch — no arched clip-path)
+ * - Hides legacy distorted WebGL temple canvas once Studio's undistorted world.js is active
+ * - Pure white canvas preservation for transparent LCD hologram video playback
+ */
+
+@import url("https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@1,500&family=Inter:wght@400;500;600&family=Marcellus&family=Tiro+Devanagari+Sanskrit&display=swap");
+
+:root,
+html,
+body,
+body.temple-kiosk,
+body.temple-display {
+  color-scheme: dark;
+  --font-sans: Inter, "Helvetica Neue", Arial, sans-serif;
+  --temple-display: Marcellus, Georgia, "Times New Roman", serif;
+  --temple-script: "Tiro Devanagari Sanskrit", "Kohinoor Devanagari", "Noto Serif Devanagari", serif;
+  --gold-bright: #f8dfa0;
+  --gold: #d9a74c;
+  --gold-deep: #8b5a1d;
+  --burgundy: #7c2434;
+  --burgundy-deep: #4d1420;
+  --night: #090203;
+  --parchment: #fbf1dc;
+  --soft: #e6d3b1;
+  --face-gold: rgba(24, 8, 10, 0.58);
+  --face-burgundy: rgba(24, 8, 10, 0.58);
+  --face-quiet: rgba(24, 8, 10, 0.52);
+  --gold-line: linear-gradient(160deg, rgba(232, 196, 134, 0.8), rgba(154, 123, 107, 0.78));
+  --gold-ring: linear-gradient(160deg, rgba(232, 196, 134, 0.8), rgba(154, 123, 107, 0.78));
+  --u: clamp(15px, 1.8vmin, 21px);
+  --nav: calc(var(--u) * 4.5);
+}
+
+html,
+body {
+  background-color: var(--night) !important;
+  color: var(--parchment);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  color: #fff3d6;
+  font-family: var(--temple-display);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-wrap: balance;
+}
+
+/* ---------- Studio Undistorted 3D Temple Backdrop ---------- */
+html[data-studio-world-ready="1"] body {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+#studio-temple-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: -1 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+  background: var(--night) !important;
+}
+
+#studio-temple-backdrop canvas {
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+  opacity: 0;
+  transition: opacity 0.65s ease;
+}
+
+#studio-temple-backdrop.is-ready canvas {
+  opacity: 1 !important;
+}
+
+#studio-temple-backdrop::after {
+  content: "" !important;
+  position: absolute !important;
+  inset: 0 !important;
+  pointer-events: none !important;
+  background:
+    linear-gradient(transparent 76%, rgba(9, 2, 3, 0.8) 95%, var(--night)),
+    radial-gradient(ellipse 96% 92% at 50% 46%, transparent 55%, rgba(9, 2, 3, 0.6)) !important;
+  transition: background-color 0.8s ease;
+}
+
+#studio-temple-backdrop.is-inside::after {
+  background-color: rgba(9, 2, 3, 0.64) !important;
+}
+
+/* Hide legacy distorted WebGL temple backdrop once Studio's undistorted world is ready */
+html[data-studio-world-ready="1"] .temple-backdrop:not(#studio-temple-backdrop),
+html[data-studio-world-ready="1"] #temple-backdrop:not(#studio-temple-backdrop),
+html[data-studio-world-ready="1"] body > canvas:not([data-studio-temple-canvas="1"]):not(.hologram-canvas):not(.holobox-pure-canvas) {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+.gilded,
+.gate-om {
+  color: var(--gold-bright);
+  background: linear-gradient(180deg, #fff6df 14%, #f3cf86 56%, #b97f33 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* ---------- Translucent Dark Glass Buttons (Exact Match to Studio "Sign Out" & Toolbar Buttons) ---------- */
+html body .temple-header-action,
+html body .temple-button,
+html body .temple-button.is-quiet,
+html body .temple-button.is-burgundy,
+html body .btn,
+html body .kiosk-btn,
+html body .action-btn,
+html body .choice-btn,
+html body .lang-btn,
+html body .station-btn,
+html body button:not(.nav-arch):not(.temple-wordmark):not(.unstyled):not([data-raw-btn]):not([role="tab"]),
+html body input[type="button"]:not(.unstyled):not([data-raw-btn]),
+html body input[type="submit"]:not(.unstyled):not([data-raw-btn]),
+html body a.button,
+html body a.temple-button {
+  position: relative;
+  border: 1.5px solid rgba(164, 132, 114, 0.78) !important;
+  border-image: none !important;
+  border-radius: 16px !important;
+  color: #f6ece0 !important;
+  -webkit-text-fill-color: #f6ece0 !important;
+  background: rgba(20, 7, 9, 0.56) !important;
+  background-image: none !important;
+  background-color: rgba(20, 7, 9, 0.56) !important;
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(248, 223, 160, 0.14),
+    0 4px 18px rgba(9, 2, 3, 0.35) !important;
+  clip-path: none !important;
+  -webkit-clip-path: none !important;
+  animation: none !important;
+  filter: none !important;
+  text-shadow: none !important;
+  font-family: var(--temple-display) !important;
+  font-weight: 400 !important;
+  letter-spacing: 0.02em;
+  transition: transform 0.18s ease, background 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease !important;
+}
+
+/* Remove legacy solid/brass decorative overlays on buttons & nav tabs */
+html body .temple-button::before,
+html body .temple-button::after,
+html body .temple-header-action::before,
+html body .temple-header-action::after,
+html body .nav-arch::before,
+html body .nav-arch::after {
+  content: none !important;
+  display: none !important;
+}
+
+/* Primary translucent glass button — crisp gold hairline border over dark frosted glass (no solid/maroon fill) */
+html body .temple-button.is-gold,
+html body .temple-button.primary,
+html body button.is-gold,
+html body button.primary,
+html body button.btn-primary,
+html body a.temple-button.is-gold,
+html body a.btn-primary,
+html body [data-primary="true"],
+html body #start-experience {
+  background: linear-gradient(180deg, rgba(44, 18, 21, 0.54), rgba(18, 6, 8, 0.64)) !important;
+  background-color: rgba(24, 9, 11, 0.58) !important;
+  color: #fff5e0 !important;
+  -webkit-text-fill-color: #fff5e0 !important;
+  border: 1.5px solid rgba(228, 186, 110, 0.84) !important;
+  border-radius: 16px !important;
+  box-shadow:
+    inset 0 1px 0 rgba(248, 223, 160, 0.24),
+    0 6px 22px rgba(9, 2, 3, 0.4) !important;
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+}
+
+@media (hover: hover) {
+  html body .temple-header-action:hover:not(:disabled),
+  html body .temple-button:hover:not(:disabled),
+  html body .temple-button.is-quiet:hover:not(:disabled),
+  html body .btn:hover:not(:disabled),
+  html body button:not(.nav-arch):not(.temple-wordmark):not(.unstyled):not([data-raw-btn]):hover:not(:disabled) {
+    background: rgba(54, 22, 26, 0.68) !important;
+    border-color: rgba(228, 186, 110, 0.8) !important;
+    color: #fff8ea !important;
+    -webkit-text-fill-color: #fff8ea !important;
+  }
+
+  html body .temple-button.is-gold:hover:not(:disabled),
+  html body .temple-button.primary:hover:not(:disabled),
+  html body button.is-gold:hover:not(:disabled),
+  html body button.primary:hover:not(:disabled),
+  html body button.btn-primary:hover:not(:disabled),
+  html body #start-experience:hover:not(:disabled) {
+    background: linear-gradient(180deg, rgba(76, 26, 33, 0.66), rgba(28, 10, 13, 0.74)) !important;
+    border-color: rgba(248, 223, 160, 0.96) !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.32) !important;
+  }
+}
+
+html body .temple-button:active:not(:disabled),
+html body .temple-header-action:active:not(:disabled),
+html body button:not(.temple-wordmark):active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* ---------- Clean Rectangular Translucent Bottom Navigation Tabs ---------- */
+html body .temple-nav,
+html body nav.bottom-nav,
+html body nav[aria-label*="station" i],
+html body nav[aria-label*="temple" i] {
+  border-bottom: 1px solid #3a231c;
+  background: linear-gradient(transparent, rgba(9, 2, 3, 0.9) 55%, var(--night)) !important;
+}
+
+html body .nav-arch,
+html body a.nav-arch,
+html body button.nav-arch,
+html body nav [role="tab"] {
+  border: 1.5px solid rgba(164, 132, 114, 0.72) !important;
+  border-image: none !important;
+  border-radius: 14px !important;
+  color: #e6d7cb !important;
+  -webkit-text-fill-color: #e6d7cb !important;
+  background: rgba(20, 7, 9, 0.58) !important;
+  background-image: none !important;
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+  font-family: var(--temple-display) !important;
+  clip-path: none !important;
+  -webkit-clip-path: none !important;
+  mask-image: none !important;
+  -webkit-mask-image: none !important;
+  box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.1) !important;
+  transition: color 0.2s ease, transform 0.2s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+
+html body .nav-arch:hover,
+html body nav [role="tab"]:hover {
+  color: #fff6e6 !important;
+  -webkit-text-fill-color: #fff6e6 !important;
+  border-color: rgba(228, 186, 110, 0.78) !important;
+  background: rgba(54, 19, 23, 0.72) !important;
+}
+
+html body .nav-arch[aria-current="page"],
+html body .nav-arch.is-active,
+html body .nav-arch.active,
+html body nav [role="tab"][aria-selected="true"] {
+  transform: translateY(-2px);
+  color: #fff8ea !important;
+  -webkit-text-fill-color: #fff8ea !important;
+  border-color: rgba(232, 196, 134, 0.88) !important;
+  background: linear-gradient(180deg, rgba(64, 21, 27, 0.64), rgba(22, 8, 10, 0.76)) !important;
+  box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.24), 0 6px 20px rgba(9, 2, 3, 0.45) !important;
+}
+
+/* ---------- Lacquered Burgundy-Gold Framed Panels & Cards ---------- */
+html body .temple-card,
+html body .temple-panel,
+html body .liquid-glass,
+html body .card:not(.holobox-pure-canvas),
+html body .panel:not(.holobox-pure-canvas),
+html body .modal-card,
+html body .avatar-card,
+html body .guide-card,
+html body .lang-card {
+  border: 1.5px solid rgba(217, 167, 76, 0.5) !important;
+  border-radius: 16px !important;
+  background: linear-gradient(180deg, rgba(40, 13, 17, 0.76), rgba(16, 5, 7, 0.84)) !important;
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+  box-shadow: inset 0 1px 0 rgba(248, 223, 160, 0.14) !important;
+}
+
+/* ---------- Wordmark & Focus Ring ---------- */
+html body .temple-wordmark {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  color: var(--gold-bright) !important;
+  -webkit-text-fill-color: var(--gold-bright) !important;
+  font-family: var(--temple-display) !important;
+}
+
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 3px solid var(--gold-bright);
+  outline-offset: 3px;
+}
+
+/* ---------- Tall / Vertical 9:16 Hologram Cabinet Layout ---------- */
+@media (max-aspect-ratio: 1/1) {
+  :root {
+    --u: clamp(15px, 2.2vmin, 24px);
+  }
+  #studio-temple-backdrop:not(.is-inside)::after {
+    background:
+      linear-gradient(rgba(9, 2, 3, 0.86) 30%, rgba(9, 2, 3, 0.6) 40%, transparent 54%),
+      linear-gradient(transparent 76%, rgba(9, 2, 3, 0.8) 95%, var(--night)) !important;
+  }
+}
+
+/* Protect pure white hologram transparent-LCD video playback canvases */
+.holobox-pure-canvas,
+video.hologram-video,
+canvas.hologram-canvas {
+  background-color: #ffffff;
+}
