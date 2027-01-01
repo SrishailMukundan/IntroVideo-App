@@ -14,7 +14,7 @@ APP_DIR="/home/heritage_hologram/BharatHeritageLive/software"
 
 echo "=== 1/6 Installing x11vnc, novnc, websockify on teamhd (Hologram) ==="
 sudo apt-get update
-sudo apt-get install -y x11vnc novnc websockify openssh-client
+sudo apt-get install -y x11vnc novnc websockify openssh-client ffmpeg
 
 echo "=== 2/6 Installing Hologram display :0 services on teamhd (127.0.0.1:5900 & 6080) ==="
 sudo tee /etc/systemd/system/x11vnc-hologram.service > /dev/null << 'EOF'
@@ -28,8 +28,10 @@ Type=simple
 User=root
 Restart=always
 RestartSec=3
+Nice=10
+CPUQuota=35%
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do [ -f /var/run/lightdm/root/:0 ] && exit 0; sleep 1; done; exit 1'
-ExecStart=/usr/bin/x11vnc -display :0 -auth /var/run/lightdm/root/:0 -forever -shared -localhost -rfbport 5900 -noxdamage -defer 30 -wait 30 -ncache 0 -nopw -o /var/log/x11vnc-hologram.log
+ExecStart=/usr/bin/x11vnc -display :0 -auth /var/run/lightdm/root/:0 -forever -shared -localhost -rfbport 5900 -scale 1/2 -noxdamage -defer 40 -wait 40 -ncache 0 -nopw -o /var/log/x11vnc-hologram.log
 StandardOutput=journal
 StandardError=journal
 
@@ -68,7 +70,7 @@ echo "You may be prompted for sudo password on the Kiosk machine:"
 ssh -t "${KIOSK_SSH_TARGET}" 'bash -s' << 'REMOTE_EOF'
 set -euo pipefail
 sudo apt-get update
-sudo apt-get install -y x11vnc
+sudo apt-get install -y x11vnc ffmpeg libxtst6
 
 sudo tee /etc/systemd/system/x11vnc-kiosk-screen.service > /dev/null << 'UNIT'
 [Unit]
@@ -81,7 +83,9 @@ Type=simple
 User=root
 Restart=always
 RestartSec=3
-ExecStart=/usr/bin/x11vnc -display :0 -auth guess -forever -shared -localhost -rfbport 5900 -noxdamage -defer 30 -wait 30 -ncache 0 -nopw -o /var/log/x11vnc-kiosk-screen.log
+Nice=10
+CPUQuota=25%
+ExecStart=/usr/bin/x11vnc -display :0 -auth guess -forever -shared -localhost -rfbport 5900 -scale 1/2 -noxdamage -defer 40 -wait 40 -ncache 0 -nopw -o /var/log/x11vnc-kiosk-screen.log
 StandardOutput=journal
 StandardError=journal
 
@@ -106,7 +110,7 @@ Type=simple
 User=heritage_hologram
 Restart=always
 RestartSec=5
-ExecStart=/usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -L 127.0.0.1:5901:127.0.0.1:5900 ${KIOSK_SSH_TARGET}
+ExecStart=/usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -o Compression=no -o IPQoS=lowdelay -L 127.0.0.1:5901:127.0.0.1:5900 ${KIOSK_SSH_TARGET}
 StandardOutput=journal
 StandardError=journal
 

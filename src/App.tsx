@@ -22,21 +22,10 @@ import { EditingInitialSelection, VideoEditingView } from './components/VideoEdi
 import { CharacterVaultView } from './components/CharacterVaultView';
 import { TeamRosterView } from './components/TeamRosterView';
 import { LiveFeedView } from './components/LiveFeedView';
-import { BharatDisplayMode, BharatHeritageLiveView } from './components/BharatHeritageLiveView';
 import { TempleBackdrop, TempleStation } from './temple/TempleBackdrop';
 import { TempleIcon, TempleIconName } from './temple/TempleIcon';
 
 type ActiveTab = 'home' | 'studio' | 'editing' | 'characters' | 'team' | 'livefeed';
-
-function getRouteDisplayMode(): BharatDisplayMode | null {
-  if (typeof window === 'undefined') return null;
-  const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-  if (p === '/kiosk' || p === '/bharat-heritage-live/kiosk') return 'kiosk';
-  if (p === '/hologram' || p === '/bharat-heritage-live/hologram') return 'hologram';
-  const param = new URLSearchParams(window.location.search).get('display')?.toLowerCase();
-  if (param === 'kiosk' || param === 'hologram') return param;
-  return null;
-}
 
 /** Where each page stands in the temple. */
 const TAB_STATIONS: Record<ActiveTab, TempleStation> = {
@@ -105,7 +94,6 @@ function StudioShell() {
       ? 'livefeed'
       : 'home'
   );
-  const [previewDisplayMode, setPreviewDisplayMode] = useState<BharatDisplayMode | null>(null);
   const [editingSelection, setEditingSelection] = useState<EditingInitialSelection | null>(null);
 
   const refreshInFlightRef = React.useRef<Promise<void> | null>(null);
@@ -219,9 +207,11 @@ function StudioShell() {
     setActiveTab('home');
   };
 
-  // Redirect away from Core-Admin-only Live Feed tab if caller is not Core Admin
+  // Redirect away from restricted tabs if caller lacks permission
   useEffect(() => {
     if (bundle && activeTab === 'livefeed' && !bundle.isCoreAdmin) {
+      setActiveTab('home');
+    } else if (bundle && activeTab === 'team' && !bundle.isAdmin) {
       setActiveTab('home');
     }
   }, [activeTab, bundle]);
@@ -231,7 +221,9 @@ function StudioShell() {
     { id: 'studio', label: 'Video Studio', icon: 'studio' },
     { id: 'editing', label: 'Editing', icon: 'editing' },
     { id: 'characters', label: 'Characters', icon: 'characters' },
-    { id: 'team', label: 'Team', icon: 'team' },
+    ...(bundle?.isAdmin
+      ? [{ id: 'team' as const, label: 'Team', icon: 'team' as const }]
+      : []),
     ...(bundle?.isCoreAdmin
       ? [{ id: 'livefeed' as const, label: 'Live Feed', icon: 'livefeed' as const }]
       : []),
@@ -252,18 +244,6 @@ function StudioShell() {
     bundle?.selfMember?.displayName ||
     user?.displayName ||
     (user?.email ? user.email.split('@')[0] : 'Studio Member');
-
-  if (previewDisplayMode) {
-    return (
-      <BharatHeritageLiveView
-        mode={previewDisplayMode}
-        characters={bundle?.characters}
-        isPreview
-        onSwitchMode={(nextMode) => setPreviewDisplayMode(nextMode)}
-        onExitPreview={() => setPreviewDisplayMode(null)}
-      />
-    );
-  }
 
   return (
     <div className="liquid-studio-root relative min-h-screen flex flex-col text-stone-100">
@@ -465,6 +445,7 @@ function StudioShell() {
                 characters={bundle.characters}
                 videos={bundle.videos}
                 projects={bundle.projects}
+                creditRequests={bundle.creditRequests}
                 onRefresh={handleRefreshStudio}
                 onNavigateTab={(tab) => setActiveTab(tab)}
                 onOpenInEditing={(selection) => {
@@ -479,6 +460,7 @@ function StudioShell() {
                 user={user}
                 actorName={actorName}
                 isAdmin={bundle.isAdmin}
+                assignedProjectId={bundle.selfMember?.assignedProjectId || ''}
                 studio={bundle.studio}
                 characters={bundle.characters}
                 projects={bundle.projects}
@@ -501,7 +483,7 @@ function StudioShell() {
               />
             )}
 
-            {activeTab === 'team' && (
+            {activeTab === 'team' && bundle.isAdmin && (
               <TeamRosterView
                 user={user}
                 isOwner={bundle.isOwner}
@@ -512,6 +494,8 @@ function StudioShell() {
                 selfMember={bundle.selfMember}
                 seats={bundle.seats}
                 rosterMembers={bundle.rosterMembers}
+                projects={bundle.projects}
+                creditRequests={bundle.creditRequests}
                 onRefresh={handleRefreshStudio}
               />
             )}
@@ -522,7 +506,6 @@ function StudioShell() {
                 actorName={actorName}
                 isCoreAdmin={bundle.isCoreAdmin}
                 isOwner={bundle.isOwner}
-                onOpenDisplayPreview={(mode) => setPreviewDisplayMode(mode)}
               />
             )}
           </div>
@@ -552,32 +535,6 @@ function StudioShell() {
 }
 
 export default function App() {
-  const [routeMode, setRouteMode] = useState<BharatDisplayMode | null>(() => getRouteDisplayMode());
-
-  useEffect(() => {
-    const onPop = () => setRouteMode(getRouteDisplayMode());
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
-
-  if (routeMode) {
-    return (
-      <StudioErrorBoundary>
-        <BharatHeritageLiveView
-          mode={routeMode}
-          onSwitchMode={(nextMode) => {
-            setRouteMode(nextMode);
-            try {
-              window.history.replaceState({}, '', `/${nextMode}`);
-            } catch {
-              // Ignore history errors in sandboxed iframes
-            }
-          }}
-        />
-      </StudioErrorBoundary>
-    );
-  }
-
   return (
     <StudioErrorBoundary>
       <StudioShell />

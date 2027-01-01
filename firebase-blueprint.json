@@ -226,7 +226,14 @@
         },
         "unlimitedCredits": {
           "type": "boolean",
-          "description": "Optional flag granting unlimited video generation credits. Defaults to unlimited for v_hologram until an Admin assigns a finite credit limit."
+          "description": "Optional flag granting unlimited video generation credits. Contributors default to finite 150 credits."
+        },
+        "assignedProjectId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^(|proj_[0-9]+)$",
+          "description": "Optional Introduction Video project ID assigned by a Core Admin to a contributor."
         },
         "createdAt": {
           "type": "string",
@@ -410,6 +417,42 @@
           "maxLength": 64,
           "pattern": "^([a-zA-Z0-9_\\-]{3,64})?$",
           "description": "Optional admin-assigned Speaking Video ID (vid_N) or empty string when explicitly unassigned."
+        },
+        "kioskEnabled": {
+          "type": "boolean",
+          "description": "Whether this character is deployed and active in the interactive Kiosk hologram chatbot."
+        },
+        "kioskPersonaPrompt": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Optional chatbot system prompt describing this character's voice, heritage knowledge, and speaking style in the Kiosk."
+        },
+        "kioskGreeting": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional welcome message displayed and spoken when visitors greet this character in the Kiosk."
+        },
+        "kioskSampleQuestions": {
+          "type": "array",
+          "description": "Optional bounded list (up to 6) of suggested visitor questions (2-180 chars each) for the Kiosk chatbot."
+        },
+        "kioskVoiceName": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]{0,40}$",
+          "description": "Optional Gemini TTS voice name (e.g. Charon, Orus, Kore, Aoede, Fenrir, Puck) for Kiosk speech playback."
+        },
+        "kioskSyncedSignature": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[a-zA-Z0-9_\\-]{0,200}$",
+          "description": "Optional deterministic content fingerprint of the character portrait, text, and assigned videos last uploaded to the HoloBox kiosk."
+        },
+        "kioskAvatarId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]{0,80}$",
+          "description": "Optional HoloBox avatar slug (e.g. ramanujacharya) used for in-place reuploads without duplicates."
         },
         "archived": {
           "type": "boolean",
@@ -782,6 +825,7 @@
         "aspectRatio": { "type": "string", "enum": ["16:9", "9:16"] },
         "resolution": { "type": "string", "enum": ["720p", "1080p", "4k"] },
         "targetDurationSec": { "type": "integer" },
+        "characterIds": { "type": "array", "items": { "type": "string", "minLength": 3, "maxLength": 64 } },
         "clipIds": { "type": "array" },
         "latestClipSeq": { "type": "integer" },
         "renderVersion": { "type": "integer" },
@@ -1025,6 +1069,118 @@
         "sessionId",
         "updatedAt"
       ]
+    },
+    "CreditRequest": {
+      "title": "CreditRequest",
+      "description": "Contributor request for additional video generation credits on an assigned Introduction Video project.",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique credit request document identifier."
+        },
+        "studioId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent studio identifier ('hhh-main')."
+        },
+        "requesterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the contributor requesting credits."
+        },
+        "requesterMemberId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Normalized email memberId of the requesting contributor."
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the requesting contributor."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^(|proj_[0-9]+)$",
+          "description": "Assigned Introduction Video project ID."
+        },
+        "projectTitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Title of the assigned Introduction Video project."
+        },
+        "requestedCredits": {
+          "type": "integer",
+          "description": "Additional credits requested (10 to 500)."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Optional explanation from the contributor."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "declined"],
+          "description": "Approval workflow state."
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional Firebase Auth UID of the Admin who approved or declined the request."
+        },
+        "reviewedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Optional display name of the reviewing Admin."
+        },
+        "reviewNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional response note from the reviewing Admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "requestId",
+        "studioId",
+        "requesterUid",
+        "requesterMemberId",
+        "requesterName",
+        "projectId",
+        "projectTitle",
+        "requestedCredits",
+        "reason",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1071,6 +1227,10 @@
     "/studios/{studioId}/control_locks/{lockId}": {
       "schema": { "$ref": "#/entities/LiveFeedControlLock" },
       "description": "Single-controller mutual-exclusion lease for Live Feed interactive control."
+    },
+    "/studios/{studioId}/credit_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/CreditRequest" },
+      "description": "Contributor credit replenishment requests reviewed by Core Admins and Admins."
     }
   }
 }

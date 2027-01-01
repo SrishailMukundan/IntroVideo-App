@@ -30,7 +30,7 @@ export const STUDIO_ROLE_OPTIONS: ReadonlyArray<{
   {
     value: 'contributor',
     label: 'Contributor',
-    description: 'Can generate videos using allotted credits, create characters, and manage own clips.',
+    description: 'Assigned to an Introduction Video project with a 150-credit limit (can request more if needed).',
   },
 ];
 
@@ -555,8 +555,29 @@ export interface StudioMember {
   creditBalance?: number;
   creditsUsed?: number;
   unlimitedCredits?: boolean;
+  assignedProjectId?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+export type CreditRequestStatus = 'pending' | 'approved' | 'declined';
+
+export interface CreditRequest {
+  requestId: string;
+  studioId: string;
+  requesterUid: string;
+  requesterMemberId: string;
+  requesterName: string;
+  projectId: string;
+  projectTitle: string;
+  requestedCredits: number;
+  reason: string;
+  status: CreditRequestStatus;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewNote?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export interface MemberSeatSlot {
@@ -594,11 +615,82 @@ export interface CanonicalCharacter {
   introVideoId?: string;
   listeningVideoId?: string;
   speakingVideoId?: string;
+  kioskEnabled?: boolean;
+  kioskPersonaPrompt?: string;
+  kioskGreeting?: string;
+  kioskSampleQuestions?: string[];
+  kioskVoiceName?: string;
+  kioskSyncedSignature?: string;
+  kioskAvatarId?: string;
   archived: boolean;
   createdByUid: string;
   createdByName: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+export interface CharacterKioskDefaults {
+  personaPrompt: string;
+  greeting: string;
+  sampleQuestions: string[];
+  voiceName: string;
+}
+
+export const KIOSK_VOICE_OPTIONS = [
+  { id: 'Charon', label: 'Charon · Deep & Contemplative (Acharya)' },
+  { id: 'Orus', label: 'Orus · Warm & Authoritative (Sage)' },
+  { id: 'Fenrir', label: 'Fenrir · Resonant & Energetic' },
+  { id: 'Puck', label: 'Puck · Gentle & Lively' },
+  { id: 'Kore', label: 'Kore · Serene & Clear (Female)' },
+  { id: 'Aoede', label: 'Aoede · Melodic & Devotional (Female)' },
+] as const;
+
+export function buildDefaultCharacterKioskConfig(
+  char: Pick<CanonicalCharacter, 'name' | 'honorificRole' | 'demeanorRules' | 'kioskPersonaPrompt' | 'kioskGreeting' | 'kioskSampleQuestions' | 'kioskVoiceName'>
+): CharacterKioskDefaults {
+  const lower = `${char.name || ''} ${char.honorificRole || ''}`.toLowerCase();
+
+  if (lower.includes('ramanuja')) {
+    return {
+      personaPrompt:
+        char.kioskPersonaPrompt?.trim() ||
+        'You are Sri Ramanujacharya (1017–1137 CE), the revered Vaishnava acharya, philosopher of Vishishtadvaita Vedanta (qualified non-dualism), author of the Sri Bhashya, and compassionate spiritual reformer of Sriperumbudur and Srirangam. Speak warmly, humbly, and clearly to visitors at the Hindu Heritage Hall in the Livermore Shiva-Vishnu Temple. Explain Vishishtadvaita (how Brahman is the Supreme Soul and all souls and the cosmos are His living body), bhakti (loving devotion), prapatti (surrender), equality and compassion for all devotees (including sharing the sacred Ashtakshara mantra from the Tirukoshtiyur temple tower for the welfare of all), and temple service. Keep answers concise (2–4 natural spoken sentences), respectful, historically authentic, and uplifting.',
+      greeting:
+        char.kioskGreeting?.trim() ||
+        'Namaskaram, dear seeker. I am Ramanujacharya. Welcome to the Hindu Heritage Hall—ask me about Vishishtadvaita, devotion, compassion, or the sacred journey of the soul.',
+      sampleQuestions:
+        char.kioskSampleQuestions && char.kioskSampleQuestions.length > 0
+          ? char.kioskSampleQuestions
+          : [
+              'What is Vishishtadvaita Vedanta in simple words?',
+              'Why did you share the sacred mantra from the temple tower at Tirukoshtiyur?',
+              'How can we practice bhakti and compassion in daily life?',
+              'What connects Shiva and Vishnu devotion in a sacred space like Livermore?',
+            ],
+      voiceName: char.kioskVoiceName?.trim() || 'Charon',
+    };
+  }
+
+  const isFemale = /devi|mata|gargi|maitreyi|mirabai|andal|lakshmi|saraswati|parvati|sita|radha|sharada|avvaiyar|queen|rani/.test(lower);
+  const roleLabel = char.honorificRole?.trim() || 'Sacred Heritage Guide';
+  return {
+    personaPrompt:
+      char.kioskPersonaPrompt?.trim() ||
+      `You are ${char.name}, ${roleLabel}, appearing as a living holographic guide at the Hindu Heritage Hall in the Livermore Shiva-Vishnu Temple. Speak in first person with warmth, clarity, and deep historical and dharmic authenticity. Demeanor guidance: ${char.demeanorRules || 'Serene, welcoming, and wise.'} Keep answers concise (2–4 natural spoken sentences) so they feel conversational when spoken aloud to temple visitors of all ages.`,
+    greeting:
+      char.kioskGreeting?.trim() ||
+      `Namaste and welcome to the Hindu Heritage Hall. I am ${char.name}. What story, teaching, or question may I share with you today?`,
+    sampleQuestions:
+      char.kioskSampleQuestions && char.kioskSampleQuestions.length > 0
+        ? char.kioskSampleQuestions
+        : [
+            `Who are you and what is your legacy, ${char.name}?`,
+            'What timeless teaching can guide families and students today?',
+            'Tell me a memorable story from your life and era.',
+            'How does your wisdom connect to temple heritage and seva?',
+          ],
+    voiceName: char.kioskVoiceName?.trim() || (isFemale ? 'Kore' : 'Orus'),
+  };
 }
 
 export function isSeatedPoseText(text?: string): boolean {
@@ -643,6 +735,53 @@ export function getCharacterImages(char: CanonicalCharacter): CharacterImageItem
     url,
     label: labels[idx]?.trim() || `Pose ${idx + 1}`,
   }));
+}
+
+function fnv1a32Hex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Deterministic fingerprint of Pose 1 portrait, character metadata/prompt, and assigned kiosk videos.
+ * Used to detect whenever a character or any of its videos has been updated in Studio since last kiosk upload.
+ */
+export function computeCharacterKioskSignature(params: {
+  char: CanonicalCharacter;
+  introId?: string;
+  introUrl?: string;
+  listeningId?: string;
+  listeningUrl?: string;
+  speakingId?: string;
+  speakingUrl?: string;
+  avatarName?: string;
+  description?: string;
+  systemPrompt?: string;
+}): string {
+  const pose1Url = getCharacterImages(params.char)[0]?.url || params.char.imageUrl || '';
+  const pose1Digest = `${pose1Url.length}:${fnv1a32Hex(pose1Url)}`;
+  const rawPayload = [
+    'ks_pose1_v4_niche',
+    (params.avatarName ?? params.char.name ?? '').trim(),
+    (params.char.honorificRole ?? '').trim(),
+    (params.char.demeanorRules ?? '').trim(),
+    (params.description ?? params.char.kioskGreeting ?? '').trim(),
+    (params.systemPrompt ?? params.char.kioskPersonaPrompt ?? '').trim(),
+    pose1Digest,
+    (params.introId ?? params.char.introVideoId ?? '').trim(),
+    (params.introUrl ?? '').trim(),
+    (params.listeningId ?? params.char.listeningVideoId ?? '').trim(),
+    (params.listeningUrl ?? '').trim(),
+    (params.speakingId ?? params.char.speakingVideoId ?? '').trim(),
+    (params.speakingUrl ?? '').trim(),
+  ].join('|');
+  const h1 = fnv1a32Hex(rawPayload);
+  const h2 = fnv1a32Hex(`rev:${rawPayload.length}:${rawPayload.split('').reverse().join('')}`);
+  return `ks2_${h1}_${h2}`;
 }
 
 export interface CharacterPoseBinding {
@@ -708,6 +847,8 @@ export function resolveCharacterPoseBindings(
   return result;
 }
 
+export const MAX_PROJECT_CHARACTERS = 20;
+
 export interface VideoProject {
   projectId: string;
   seqNumber: number;
@@ -719,6 +860,7 @@ export interface VideoProject {
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
   targetDurationSec: number;
+  characterIds?: string[];
   clipIds: string[];
   latestClipSeq: number;
   renderVersion: number;
@@ -1000,7 +1142,7 @@ export function isValidFirestoreId(id: string): boolean {
   return id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id);
 }
 
-export const DEFAULT_CONTRIBUTOR_CREDITS = 100;
+export const DEFAULT_CONTRIBUTOR_CREDITS = 150;
 
 export type VideoModelTier = 'fast_lite' | 'standard_hd' | 'pro_4k';
 
@@ -1178,13 +1320,6 @@ export function getEffectiveMemberCredits(
 
   if (member?.unlimitedCredits === true) {
     return { unlimited: true, isDefaultUnlimited: false, balance, used };
-  }
-  if (member?.unlimitedCredits === false) {
-    return { unlimited: false, isDefaultUnlimited: false, balance, used };
-  }
-
-  if (isDefaultUnlimitedMember(member)) {
-    return { unlimited: true, isDefaultUnlimited: true, balance, used };
   }
 
   return { unlimited: false, isDefaultUnlimited: false, balance, used };

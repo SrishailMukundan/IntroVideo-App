@@ -18,8 +18,14 @@ const ICONS: Record<TempleIconName, React.ReactNode> = {
   gate: (
     <path d="M24 5v4M19 9h10l1.5 5h-13zM16 14h16l2 7H14zM12.5 21h23l2 9h-27zM9 30h30v12H9zM20 42v-7a4 4 0 0 1 8 0v7" />
   ),
-  // A doorway with a scene inside it
-  studio: <path d="M11 41V22a13 13 0 0 1 26 0v19zM7 41h34M24 9V5M21 22l8 5.500-8 5.500z" />,
+  // Cinema camera with twin film reels
+  studio: (
+    <>
+      <circle cx="16.5" cy="14" r="5.5" />
+      <circle cx="29.5" cy="15.5" r="4" />
+      <path d="M9 21h23v16H9zM32 25l9-4v16l-9-4M17 26.5l6.5 3.5-6.5 3.5z" />
+    </>
+  ),
   // Palm-leaf manuscript
   editing: <path d="M7 16h34v16H7zM7 12h34M7 36h34M12 24h.01M36 24h.01M17 21h14M17 24h14M17 27h9" />,
   // Seated figure on a lotus

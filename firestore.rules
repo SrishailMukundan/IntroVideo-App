@@ -55,28 +55,30 @@ service cloud.firestore {
       return exists(memberPath) ? get(memberPath).data : null;
     }
 
+    function isNonOwnerCoreAdmin(studioId) {
+      let memberData = getCallerMemberData(studioId);
+      return memberData != null
+        && memberData.status == 'active'
+        && memberData.role == 'core_admin';
+    }
+
+    function isNonOwnerVideoAdmin(studioId) {
+      let memberData = getCallerMemberData(studioId);
+      return memberData != null
+        && memberData.status == 'active'
+        && (memberData.role == 'core_admin' || memberData.role == 'admin');
+    }
+
     // Core Admin: Owner or active roster member with role == 'core_admin'
     function isCoreAdmin(studioId) {
-      let memberData = getCallerMemberData(studioId);
       return isOwner()
-        || (
-          isVerifiedUser()
-          && memberData != null
-          && memberData.status == 'active'
-          && memberData.role == 'core_admin'
-        );
+        || (isVerifiedUser() && isNonOwnerCoreAdmin(studioId));
     }
 
     // Video/Content Admin: Owner, Core Admin, or Admin (can manage videos, characters, and assign credits)
     function isVideoAdmin(studioId) {
-      let memberData = getCallerMemberData(studioId);
       return isOwner()
-        || (
-          isVerifiedUser()
-          && memberData != null
-          && memberData.status == 'active'
-          && (memberData.role == 'core_admin' || memberData.role == 'admin')
-        );
+        || (isVerifiedUser() && isNonOwnerVideoAdmin(studioId));
     }
 
     function isNonOwnerActiveMember(studioId) {
@@ -107,25 +109,32 @@ service cloud.firestore {
     // Unlimited video generation credits check:
     // - Admins (core_admin / admin) are always unlimited
     // - Explicit unlimitedCredits == true grants unlimited
-    // - When unlimitedCredits is unset/null: legacy active members with no creditBalance cap yet
-    //   or v_hologram default to unlimited until an Admin assigns finite credits
+    // - Contributors are finite-credit (150 default) unless explicitly granted unlimitedCredits == true
     function isMemberUnlimitedCredits(memberData) {
       return memberData != null
         && memberData.status == 'active'
         && (
           memberData.role in ['core_admin', 'admin']
           || (('unlimitedCredits' in memberData) && memberData.unlimitedCredits == true)
-          || (
-            (!('unlimitedCredits' in memberData) || memberData.unlimitedCredits == null)
-            && (
-              !('creditBalance' in memberData)
-              || memberData.creditBalance == null
-              || isDefaultUnlimitedString(request.auth.token.email)
-              || (('email' in memberData) && isDefaultUnlimitedString(memberData.email))
-              || (('displayName' in memberData) && isDefaultUnlimitedString(memberData.displayName))
-              || (('memberId' in memberData) && isDefaultUnlimitedString(memberData.memberId))
-            )
-          )
+        );
+    }
+
+    function isAssignedContributorForProject(memberData, projectId) {
+      return memberData != null
+        && memberData.status == 'active'
+        && ('assignedProjectId' in memberData)
+        && memberData.assignedProjectId is string
+        && memberData.assignedProjectId.size() > 0
+        && memberData.assignedProjectId == projectId;
+    }
+
+    function canAccessProjectForWrite(studioId, projectId) {
+      let memberData = getCallerMemberData(studioId);
+      return memberData != null
+        && memberData.status == 'active'
+        && (
+          memberData.role in ['core_admin', 'admin']
+          || isAssignedContributorForProject(memberData, projectId)
         );
     }
 
@@ -192,7 +201,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'memberId', 'seatNumber', 'studioId', 'email', 'displayName',
           'locationLabel', 'role', 'status', 'addedByUid',
-          'creditBalance', 'creditsUsed', 'unlimitedCredits',
+          'creditBalance', 'creditsUsed', 'unlimitedCredits', 'assignedProjectId',
           'createdAt', 'updatedAt'
         ])
         && data.memberId is string && data.memberId.size() >= 3 && data.memberId.size() <= 128 && data.memberId.matches('^[a-zA-Z0-9_\\-]+$')
@@ -210,6 +219,7 @@ service cloud.firestore {
         && (!('creditBalance' in data) || (data.creditBalance is int && data.creditBalance >= 0 && data.creditBalance <= 1000000))
         && (!('creditsUsed' in data) || (data.creditsUsed is int && data.creditsUsed >= 0 && data.creditsUsed <= 1000000))
         && (!('unlimitedCredits' in data) || (data.unlimitedCredits is bool))
+        && (!('assignedProjectId' in data) || (data.assignedProjectId is string && data.assignedProjectId.size() <= 64 && data.assignedProjectId.matches('^(|proj_[0-9]+)$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -247,6 +257,8 @@ service cloud.firestore {
           'visualDescription', 'attireRules', 'demeanorRules', 'imageUrl',
           'additionalImageUrls', 'imageLabels', 'holoboxHeightCm',
           'introVideoId', 'listeningVideoId', 'speakingVideoId',
+          'kioskEnabled', 'kioskPersonaPrompt', 'kioskGreeting',
+          'kioskSampleQuestions', 'kioskVoiceName', 'kioskSyncedSignature', 'kioskAvatarId',
           'archived', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
         ])
         && data.charId is string && data.charId.size() >= 3 && data.charId.size() <= 64 && data.charId.matches('^[a-zA-Z0-9_\\-]+$')
@@ -285,11 +297,89 @@ service cloud.firestore {
         && (!('introVideoId' in data) || (data.introVideoId is string && data.introVideoId.size() <= 64 && (data.introVideoId.size() == 0 || (data.introVideoId.size() >= 3 && data.introVideoId.matches('^[a-zA-Z0-9_\\-]+$')))))
         && (!('listeningVideoId' in data) || (data.listeningVideoId is string && data.listeningVideoId.size() <= 64 && (data.listeningVideoId.size() == 0 || (data.listeningVideoId.size() >= 3 && data.listeningVideoId.matches('^[a-zA-Z0-9_\\-]+$')))))
         && (!('speakingVideoId' in data) || (data.speakingVideoId is string && data.speakingVideoId.size() <= 64 && (data.speakingVideoId.size() == 0 || (data.speakingVideoId.size() >= 3 && data.speakingVideoId.matches('^[a-zA-Z0-9_\\-]+$')))))
+        && (!('kioskEnabled' in data) || data.kioskEnabled is bool)
+        && (!('kioskPersonaPrompt' in data) || (data.kioskPersonaPrompt is string && data.kioskPersonaPrompt.size() <= 2000))
+        && (!('kioskGreeting' in data) || (data.kioskGreeting is string && data.kioskGreeting.size() <= 400))
+        && (
+          !('kioskSampleQuestions' in data)
+          || (
+            data.kioskSampleQuestions is list
+            && data.kioskSampleQuestions.size() <= 6
+            && (data.kioskSampleQuestions.size() == 0 || (data.kioskSampleQuestions[0] is string && data.kioskSampleQuestions[0].size() >= 2 && data.kioskSampleQuestions[0].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 1 || (data.kioskSampleQuestions[1] is string && data.kioskSampleQuestions[1].size() >= 2 && data.kioskSampleQuestions[1].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 2 || (data.kioskSampleQuestions[2] is string && data.kioskSampleQuestions[2].size() >= 2 && data.kioskSampleQuestions[2].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 3 || (data.kioskSampleQuestions[3] is string && data.kioskSampleQuestions[3].size() >= 2 && data.kioskSampleQuestions[3].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 4 || (data.kioskSampleQuestions[4] is string && data.kioskSampleQuestions[4].size() >= 2 && data.kioskSampleQuestions[4].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 5 || (data.kioskSampleQuestions[5] is string && data.kioskSampleQuestions[5].size() >= 2 && data.kioskSampleQuestions[5].size() <= 180))
+          )
+        )
+        && (!('kioskVoiceName' in data) || (data.kioskVoiceName is string && data.kioskVoiceName.size() <= 40 && data.kioskVoiceName.matches('^[a-zA-Z0-9_\\-]{0,40}$')))
+        && (!('kioskSyncedSignature' in data) || (data.kioskSyncedSignature is string && data.kioskSyncedSignature.size() <= 200 && data.kioskSyncedSignature.matches('^[a-zA-Z0-9_\\-]{0,200}$')))
+        && (!('kioskAvatarId' in data) || (data.kioskAvatarId is string && data.kioskAvatarId.size() <= 80 && data.kioskAvatarId.matches('^[a-zA-Z0-9_\\-]{0,80}$')))
         && data.archived is bool
         && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 && data.createdByUid.matches('^[a-zA-Z0-9_\\-]+$')
         && data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidCharacterKioskOrVideoPatch(data) {
+      return (!('introVideoId' in data) || (data.introVideoId is string && data.introVideoId.size() <= 64 && (data.introVideoId.size() == 0 || (data.introVideoId.size() >= 3 && data.introVideoId.matches('^[a-zA-Z0-9_\\-]+$')))))
+        && (!('listeningVideoId' in data) || (data.listeningVideoId is string && data.listeningVideoId.size() <= 64 && (data.listeningVideoId.size() == 0 || (data.listeningVideoId.size() >= 3 && data.listeningVideoId.matches('^[a-zA-Z0-9_\\-]+$')))))
+        && (!('speakingVideoId' in data) || (data.speakingVideoId is string && data.speakingVideoId.size() <= 64 && (data.speakingVideoId.size() == 0 || (data.speakingVideoId.size() >= 3 && data.speakingVideoId.matches('^[a-zA-Z0-9_\\-]+$')))))
+        && (!('kioskEnabled' in data) || data.kioskEnabled is bool)
+        && (!('kioskPersonaPrompt' in data) || (data.kioskPersonaPrompt is string && data.kioskPersonaPrompt.size() <= 2000))
+        && (!('kioskGreeting' in data) || (data.kioskGreeting is string && data.kioskGreeting.size() <= 400))
+        && (
+          !('kioskSampleQuestions' in data)
+          || (
+            data.kioskSampleQuestions is list
+            && data.kioskSampleQuestions.size() <= 6
+            && (data.kioskSampleQuestions.size() == 0 || (data.kioskSampleQuestions[0] is string && data.kioskSampleQuestions[0].size() >= 2 && data.kioskSampleQuestions[0].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 1 || (data.kioskSampleQuestions[1] is string && data.kioskSampleQuestions[1].size() >= 2 && data.kioskSampleQuestions[1].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 2 || (data.kioskSampleQuestions[2] is string && data.kioskSampleQuestions[2].size() >= 2 && data.kioskSampleQuestions[2].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 3 || (data.kioskSampleQuestions[3] is string && data.kioskSampleQuestions[3].size() >= 2 && data.kioskSampleQuestions[3].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 4 || (data.kioskSampleQuestions[4] is string && data.kioskSampleQuestions[4].size() >= 2 && data.kioskSampleQuestions[4].size() <= 180))
+            && (data.kioskSampleQuestions.size() <= 5 || (data.kioskSampleQuestions[5] is string && data.kioskSampleQuestions[5].size() >= 2 && data.kioskSampleQuestions[5].size() <= 180))
+          )
+        )
+        && (!('kioskVoiceName' in data) || (data.kioskVoiceName is string && data.kioskVoiceName.size() <= 40 && data.kioskVoiceName.matches('^[a-zA-Z0-9_\\-]{0,40}$')))
+        && (!('kioskSyncedSignature' in data) || (data.kioskSyncedSignature is string && data.kioskSyncedSignature.size() <= 200 && data.kioskSyncedSignature.matches('^[a-zA-Z0-9_\\-]{0,200}$')))
+        && (!('kioskAvatarId' in data) || (data.kioskAvatarId is string && data.kioskAvatarId.size() <= 80 && data.kioskAvatarId.matches('^[a-zA-Z0-9_\\-]{0,80}$')))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCharacterEditablePatch(data) {
+      return (!('name' in data) || (data.name is string && data.name.size() >= 2 && data.name.size() <= 80))
+        && (!('honorificRole' in data) || (data.honorificRole is string && data.honorificRole.size() >= 2 && data.honorificRole.size() <= 100))
+        && (!('visualDescription' in data) || (data.visualDescription is string && data.visualDescription.size() >= 20 && data.visualDescription.size() <= 800))
+        && (!('attireRules' in data) || (data.attireRules is string && data.attireRules.size() >= 10 && data.attireRules.size() <= 500))
+        && (!('demeanorRules' in data) || (data.demeanorRules is string && data.demeanorRules.size() >= 10 && data.demeanorRules.size() <= 400))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 200000))
+        && (
+          !('additionalImageUrls' in data)
+          || (
+            data.additionalImageUrls is list
+            && data.additionalImageUrls.size() <= 3
+            && (data.additionalImageUrls.size() == 0 || (data.additionalImageUrls[0] is string && data.additionalImageUrls[0].size() >= 5 && data.additionalImageUrls[0].size() <= 200000))
+            && (data.additionalImageUrls.size() <= 1 || (data.additionalImageUrls[1] is string && data.additionalImageUrls[1].size() >= 5 && data.additionalImageUrls[1].size() <= 200000))
+            && (data.additionalImageUrls.size() <= 2 || (data.additionalImageUrls[2] is string && data.additionalImageUrls[2].size() >= 5 && data.additionalImageUrls[2].size() <= 200000))
+          )
+        )
+        && (
+          !('imageLabels' in data)
+          || (
+            data.imageLabels is list
+            && data.imageLabels.size() <= 4
+            && (data.imageLabels.size() == 0 || (data.imageLabels[0] is string && data.imageLabels[0].size() >= 1 && data.imageLabels[0].size() <= 60))
+            && (data.imageLabels.size() <= 1 || (data.imageLabels[1] is string && data.imageLabels[1].size() >= 1 && data.imageLabels[1].size() <= 60))
+            && (data.imageLabels.size() <= 2 || (data.imageLabels[2] is string && data.imageLabels[2].size() >= 1 && data.imageLabels[2].size() <= 60))
+            && (data.imageLabels.size() <= 3 || (data.imageLabels[3] is string && data.imageLabels[3].size() >= 1 && data.imageLabels[3].size() <= 60))
+          )
+        )
+        && (!('holoboxHeightCm' in data) || (data.holoboxHeightCm is int && data.holoboxHeightCm >= 80 && data.holoboxHeightCm <= 180))
+        && (!('archived' in data) || data.archived is bool)
+        && data.updatedAt == request.time;
     }
 
     function isValidHeritageVideo(data, studioId, videoId) {
@@ -376,11 +466,17 @@ service cloud.firestore {
 
     function isValidVideoProject(data, studioId, projectId) {
       let keys = data.keys();
-      return keys.size() == 20
-        && keys.hasOnly([
+      return keys.hasAll([
           'projectId', 'seqNumber', 'studioId', 'title', 'description',
           'category', 'visualPreset', 'aspectRatio', 'resolution', 'targetDurationSec',
           'clipIds', 'latestClipSeq', 'renderVersion', 'renderedVideoUrl',
+          'renderedDurationSec', 'publishedVideoId', 'createdByUid', 'createdByName',
+          'createdAt', 'updatedAt'
+        ])
+        && keys.hasOnly([
+          'projectId', 'seqNumber', 'studioId', 'title', 'description',
+          'category', 'visualPreset', 'aspectRatio', 'resolution', 'targetDurationSec',
+          'characterIds', 'clipIds', 'latestClipSeq', 'renderVersion', 'renderedVideoUrl',
           'renderedDurationSec', 'publishedVideoId', 'createdByUid', 'createdByName',
           'createdAt', 'updatedAt'
         ])
@@ -395,6 +491,21 @@ service cloud.firestore {
         && data.aspectRatio in ['16:9', '9:16']
         && data.resolution in ['720p', '1080p', '4k']
         && data.targetDurationSec is int && data.targetDurationSec >= 30 && data.targetDurationSec <= 900
+        && (
+          !('characterIds' in data)
+          || (
+            data.characterIds is list
+            && data.characterIds.size() <= 20
+            && (
+              data.characterIds.size() == 0
+              || (
+                data.characterIds[0] is string
+                && data.characterIds[0].size() >= 3
+                && data.characterIds[0].size() <= 64
+              )
+            )
+          )
+        )
         && data.clipIds is list && data.clipIds.size() <= 30
         && (data.clipIds.size() == 0 || (data.clipIds[0] is string && data.clipIds[0].size() >= 5 && data.clipIds[0].size() <= 64))
         && data.latestClipSeq is int && data.latestClipSeq >= 0 && data.latestClipSeq <= 10000
@@ -508,6 +619,35 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCreditRequest(data, studioId, requestId) {
+      return data.keys().hasAll([
+          'requestId', 'studioId', 'requesterUid', 'requesterMemberId', 'requesterName',
+          'projectId', 'projectTitle', 'requestedCredits', 'reason', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId', 'studioId', 'requesterUid', 'requesterMemberId', 'requesterName',
+          'projectId', 'projectTitle', 'requestedCredits', 'reason', 'status',
+          'reviewedByUid', 'reviewedByName', 'reviewNote',
+          'createdAt', 'updatedAt'
+        ])
+        && data.requestId is string && isValidId(data.requestId) && data.requestId == requestId
+        && data.studioId is string && data.studioId == studioId
+        && data.requesterUid is string && data.requesterUid.matches('^[a-zA-Z0-9_\\-]{1,128}$')
+        && data.requesterMemberId is string && data.requesterMemberId.matches('^[a-zA-Z0-9_\\-]{3,128}$')
+        && data.requesterName is string && data.requesterName.size() >= 2 && data.requesterName.size() <= 80
+        && data.projectId is string && data.projectId.size() <= 64 && data.projectId.matches('^(|proj_[0-9]+)$')
+        && data.projectTitle is string && data.projectTitle.size() <= 120
+        && data.requestedCredits is int && data.requestedCredits >= 10 && data.requestedCredits <= 500
+        && data.reason is string && data.reason.size() <= 400
+        && data.status in ['pending', 'approved', 'declined']
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.matches('^[a-zA-Z0-9_\\-]{1,128}$')))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() >= 1 && data.reviewedByName.size() <= 80))
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Single-Lookup Tiered Action Helpers (Prevents 10/20 Lookup Limit Exhaustion)
     // =========================================================================
@@ -534,7 +674,30 @@ service cloud.firestore {
       );
     }
 
-    // Unbilled / unlimited / uploaded / rendered video creation (ZERO getAfter on member or ledger)
+    function projectNeedsSingleCharacter(studioId, projectId, charId) {
+      let projPath = /databases/$(database)/documents/studios/$(studioId)/projects/$(projectId);
+      return exists(projPath)
+        && ('characterIds' in get(projPath).data)
+        && get(projPath).data.characterIds is list
+        && charId in get(projPath).data.characterIds;
+    }
+
+    function isContributorAllowedLoopVideo(studioId, memberData, data) {
+      return ('assignedProjectId' in memberData)
+        && memberData.assignedProjectId is string
+        && memberData.assignedProjectId.matches('^proj_[0-9]+$')
+        && ('clipKind' in data)
+        && data.clipKind in ['speaking', 'listening']
+        && data.status == 'generating'
+        && data.videoUrl == ''
+        && data.characterIds is list
+        && data.characterIds.size() == 1
+        && projectNeedsSingleCharacter(studioId, memberData.assignedProjectId, data.characterIds[0]);
+    }
+
+    // Unbilled / uploaded / rendered video creation:
+    // Admins/Core Admins can create any valid initial state; contributors may publish rendered assigned projects
+    // OR generate speaking/listening loops for characters needed by their assigned project (if granted unlimitedCredits).
     function canNonOwnerCreateVideoUnbilled(studioId, data) {
       let memberData = getCallerMemberData(studioId);
       let isCallerVideoAdmin = memberData != null
@@ -545,49 +708,49 @@ service cloud.firestore {
         : (
           memberData != null
           && memberData.status == 'active'
+          && ('assignedProjectId' in memberData)
+          && memberData.assignedProjectId is string
+          && memberData.assignedProjectId.size() > 0
           && getAfter(/databases/$(database)/documents/studios/$(studioId)).data.latestVideoSeq == data.seqNumber
           && (
             (
-              data.status == 'generating'
-              && data.videoUrl == ''
-              && isUnbilledVideo(data)
-              && isMemberUnlimitedCredits(memberData)
-            )
-            || (
               data.status == 'completed'
-              && (data.ledgerEntryId == 'manual_upload' || data.ledgerEntryId == 'project_render')
+              && data.ledgerEntryId == 'project_render'
               && data.creditsCost == 0
               && data.errorMessage == ''
               && data.videoUrl.matches('^(/api/videos/stream/[a-zA-Z0-9_\\-]+(\\?.*)?|https://.+)$')
+            )
+            || (
+              memberData.role == 'contributor'
+              && isMemberUnlimitedCredits(memberData)
+              && isUnbilledVideo(data)
+              && isContributorAllowedLoopVideo(studioId, memberData, data)
             )
           )
         );
     }
 
-    // Finite-credit contributor video creation with atomic credit deduction (member_credits or studio ledger)
+    // Billed AI video generation in /videos:
+    // Admins/Core Admins can generate any video; finite-credit contributors can ONLY generate speaking/listening loops
+    // for characters needed by their assigned Introduction Video project with atomic member credit deduction.
     function canNonOwnerCreateVideoBilled(studioId, data) {
       let memberPath = /databases/$(database)/documents/studios/$(studioId)/members/$(emailToId(request.auth.token.email));
       let memberData = exists(memberPath) ? get(memberPath).data : null;
-      let studioAfter = getAfter(/databases/$(database)/documents/studios/$(studioId)).data;
       return memberData != null
         && memberData.status == 'active'
-        && studioAfter.latestVideoSeq == data.seqNumber
         && data.status == 'generating'
-        && data.videoUrl == ''
         && (
-          (
-            data.ledgerEntryId == 'member_credits'
+          memberData.role in ['core_admin', 'admin']
+          || (
+            memberData.role == 'contributor'
+            && data.ledgerEntryId == 'member_credits'
             && data.creditsCost >= 1
             && data.creditsCost <= 100
             && ('creditBalance' in memberData)
             && memberData.creditBalance >= data.creditsCost
             && getAfter(memberPath).data.creditBalance == (memberData.creditBalance - data.creditsCost)
-          )
-          || (
-            data.creditsCost >= 5
-            && existsAfter(/databases/$(database)/documents/studios/$(studioId)/ledger/$(data.ledgerEntryId))
-            && getAfter(/databases/$(database)/documents/studios/$(studioId)/ledger/$(data.ledgerEntryId)).data.creditsDelta == (0 - data.creditsCost)
-            && (get(/databases/$(database)/documents/studios/$(studioId)).data.creditBalance - studioAfter.creditBalance) == data.creditsCost
+            && getAfter(/databases/$(database)/documents/studios/$(studioId)).data.latestVideoSeq == data.seqNumber
+            && isContributorAllowedLoopVideo(studioId, memberData, data)
           )
         );
     }
@@ -653,34 +816,49 @@ service cloud.firestore {
         );
     }
 
+    // Only Admins/Core Admins/Owner can create new Introduction Video projects
     function canNonOwnerCreateProject(studioId, data) {
       let memberData = getCallerMemberData(studioId);
-      let isCallerVideoAdmin = memberData != null
+      return memberData != null
         && memberData.status == 'active'
-        && (memberData.role == 'core_admin' || memberData.role == 'admin');
-      return isCallerVideoAdmin
-        || (
-          memberData != null
-          && memberData.status == 'active'
-          && getAfter(/databases/$(database)/documents/studios/$(studioId)).data.latestProjectSeq == data.seqNumber
+        && (memberData.role == 'core_admin' || memberData.role == 'admin')
+        && data.seqNumber >= 1;
+    }
+
+    // Admins/Core Admins can update any project field (including characterIds);
+    // assigned contributors can update their assigned project's clips/renders but CANNOT alter characterIds.
+    function canNonOwnerUpdateProject(studioId, projectId, inc, ext) {
+      let memberData = getCallerMemberData(studioId);
+      return memberData != null
+        && memberData.status == 'active'
+        && (
+          memberData.role in ['core_admin', 'admin']
+          || (
+            isAssignedContributorForProject(memberData, projectId)
+            && !inc.diff(ext).affectedKeys().hasAny(['characterIds'])
+          )
         );
     }
 
-    // Unbilled clip updates: non-start edits/completion/failure OR unlimited active member clip start.
+    // Unbilled clip updates: Admins/Core Admins OR contributor assigned to THIS project (non-start edits or explicitly unlimited).
     // Intentionally has ZERO getAfter() in its call graph so both single-doc updates and transactions evaluate cleanly.
-    function canNonOwnerUpdateProjectClipUnbilled(studioId, inc, ext) {
+    function canNonOwnerUpdateProjectClipUnbilled(studioId, projectId, inc, ext) {
       let memberData = getCallerMemberData(studioId);
       return exists(/databases/$(database)/documents/studios/$(studioId))
         && memberData != null
         && memberData.status == 'active'
+        && (
+          memberData.role in ['core_admin', 'admin']
+          || isAssignedContributorForProject(memberData, projectId)
+        )
         && (
           !(inc.status == 'generating' && ext.status != 'generating')
           || (inc.creditsCost == 0 && inc.ledgerEntryId == 'no_billing' && isMemberUnlimitedCredits(memberData))
         );
     }
 
-    // Finite-credit contributor starting a clip with atomic member credit deduction in the same transaction.
-    function canNonOwnerPayProjectClip(studioId, inc, ext) {
+    // Finite-credit contributor starting a clip inside their assigned project with atomic member credit deduction.
+    function canNonOwnerPayProjectClip(studioId, projectId, inc, ext) {
       let memberPath = /databases/$(database)/documents/studios/$(studioId)/members/$(emailToId(request.auth.token.email));
       let memberData = exists(memberPath) ? get(memberPath).data : null;
       return exists(/databases/$(database)/documents/studios/$(studioId))
@@ -691,6 +869,10 @@ service cloud.firestore {
         && inc.creditsCost <= 100
         && memberData != null
         && memberData.status == 'active'
+        && (
+          memberData.role in ['core_admin', 'admin']
+          || isAssignedContributorForProject(memberData, projectId)
+        )
         && ('creditBalance' in memberData)
         && memberData.creditBalance >= inc.creditsCost
         && getAfter(memberPath).data.creditBalance == (memberData.creditBalance - inc.creditsCost);
@@ -1104,6 +1286,35 @@ service cloud.firestore {
         allow update: if isVerifiedUser()
           && isValidId(studioId)
           && isValidId(charId)
+          && incoming().diff(existing()).removedKeys().size() == 0
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'introVideoId', 'listeningVideoId', 'speakingVideoId',
+            'kioskEnabled', 'kioskPersonaPrompt', 'kioskGreeting',
+            'kioskSampleQuestions', 'kioskVoiceName', 'kioskSyncedSignature', 'kioskAvatarId', 'updatedAt'
+          ])
+          && isValidCharacterKioskOrVideoPatch(incoming())
+          && isVideoAdmin(studioId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(charId)
+          && incoming().diff(existing()).removedKeys().size() == 0
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'honorificRole', 'visualDescription', 'attireRules', 'demeanorRules',
+            'imageUrl', 'additionalImageUrls', 'imageLabels', 'holoboxHeightCm', 'archived', 'updatedAt'
+          ])
+          && isValidCharacterEditablePatch(incoming())
+          && (
+            isVideoAdmin(studioId)
+            || (
+              isStudioActiveMember(studioId)
+              && existing().createdByUid == request.auth.uid
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(charId)
           && isValidCanonicalCharacter(incoming(), studioId, charId)
           && incoming().createdAt == existing().createdAt
           && incoming().createdByUid == existing().createdByUid
@@ -1265,15 +1476,15 @@ service cloud.firestore {
           && incoming().projectId == existing().projectId
           && incoming().seqNumber == existing().seqNumber
           && incoming().updatedAt == request.time
-          && isStudioActiveMember(studioId);
+          && (
+            isOwner()
+            || canNonOwnerUpdateProject(studioId, projectId, incoming(), existing())
+          );
 
         allow delete: if isVerifiedUser()
           && isValidId(studioId)
           && isValidId(projectId)
-          && (
-            isVideoAdmin(studioId)
-            || (isStudioActiveMember(studioId) && existing().createdByUid == request.auth.uid)
-          );
+          && isVideoAdmin(studioId);
 
         match /clips/{clipId} {
           allow get: if isVerifiedUser()
@@ -1291,7 +1502,10 @@ service cloud.firestore {
             && incoming().createdByUid == request.auth.uid
             && incoming().createdAt == request.time
             && incoming().updatedAt == request.time
-            && isStudioActiveMember(studioId)
+            && (
+              isOwner()
+              || canAccessProjectForWrite(studioId, projectId)
+            )
             && exists(/databases/$(database)/documents/studios/$(studioId)/projects/$(projectId));
 
           // Update Rule 1: Owner, non-start edits/completion/failure, or unlimited active member clip start (ZERO getAfter)
@@ -1307,10 +1521,10 @@ service cloud.firestore {
             && isValidProjectClipUpdate(studioId, projectId, clipId)
             && (
               request.auth.token.email.lower() == 'hinduheritagehall@gmail.com'
-              || canNonOwnerUpdateProjectClipUnbilled(studioId, request.resource.data, resource.data)
+              || canNonOwnerUpdateProjectClipUnbilled(studioId, projectId, request.resource.data, resource.data)
             );
 
-          // Update Rule 2: Finite-credit active contributor starting a clip with atomic member credit deduction
+          // Update Rule 2: Finite-credit active contributor starting a clip in their assigned project with atomic member credit deduction
           allow update: if isVerifiedUser()
             && ('ledgerEntryId' in request.resource.data)
             && request.resource.data.ledgerEntryId == 'member_credits'
@@ -1320,13 +1534,16 @@ service cloud.firestore {
             && request.resource.data.status == 'generating'
             && resource.data.status != 'generating'
             && isValidProjectClipUpdate(studioId, projectId, clipId)
-            && canNonOwnerPayProjectClip(studioId, request.resource.data, resource.data);
+            && canNonOwnerPayProjectClip(studioId, projectId, request.resource.data, resource.data);
 
           allow delete: if isVerifiedUser()
             && isValidId(studioId)
             && isValidId(projectId)
             && isValidId(clipId)
-            && isStudioActiveMember(studioId);
+            && (
+              isOwner()
+              || canAccessProjectForWrite(studioId, projectId)
+            );
         }
       }
 
@@ -1403,6 +1620,65 @@ service cloud.firestore {
           );
 
         allow delete: if false;
+      }
+
+      match /credit_requests/{requestId} {
+        allow get: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(requestId)
+          && (
+            isVideoAdmin(studioId)
+            || (resource != null && existing().requesterUid == request.auth.uid)
+          );
+
+        allow list: if isVerifiedUser()
+          && isValidId(studioId)
+          && (
+            isVideoAdmin(studioId)
+            || resource.data.requesterUid == request.auth.uid
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(requestId)
+          && isValidCreditRequest(incoming(), studioId, requestId)
+          && incoming().requesterUid == request.auth.uid
+          && incoming().requesterMemberId == emailToId(request.auth.token.email)
+          && incoming().status == 'pending'
+          && !('reviewedByUid' in incoming())
+          && !('reviewedByName' in incoming())
+          && !('reviewNote' in incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStudioActiveMember(studioId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(requestId)
+          && isValidCreditRequest(incoming(), studioId, requestId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().studioId == existing().studioId
+          && incoming().requestId == existing().requestId
+          && incoming().requesterUid == existing().requesterUid
+          && incoming().requesterMemberId == existing().requesterMemberId
+          && incoming().requesterName == existing().requesterName
+          && incoming().projectId == existing().projectId
+          && incoming().projectTitle == existing().projectTitle
+          && incoming().requestedCredits == existing().requestedCredits
+          && incoming().reason == existing().reason
+          && existing().status == 'pending'
+          && incoming().status in ['approved', 'declined']
+          && incoming().reviewedByUid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'reviewedByUid', 'reviewedByName', 'reviewNote', 'updatedAt'
+          ])
+          && isVideoAdmin(studioId);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(studioId)
+          && isValidId(requestId)
+          && isCoreAdmin(studioId);
       }
     }
   }

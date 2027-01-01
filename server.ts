@@ -7,6 +7,7 @@ import type { Request, Response } from 'express';
 import httpProxy from 'http-proxy';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { execFile } from 'child_process';
 import { createRequire } from 'module';
@@ -132,7 +133,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const GENERATED_VIDEOS_DIR = path.resolve(__dirname, 'generated_videos');
+const GENERATED_VIDEOS_DIR = path.resolve(os.tmpdir(), 'hhh_studio_videos');
 
 if (!fs.existsSync(GENERATED_VIDEOS_DIR)) {
   fs.mkdirSync(GENERATED_VIDEOS_DIR, { recursive: true });
@@ -4050,9 +4051,84 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
     return null;
   }
 
-  async function probeVideoMetadata(
-    filePath: string
-  ): Promise<{ durationSec: number; hasAudio: boolean }> {
+  interface VideoFileInspection {
+    valid: boolean;
+    sizeBytes: number;
+    durationSec: number;
+    width: number;
+    height: number;
+    hasAudio: boolean;
+    frameCount: number;
+    reason?: string;
+  }
+
+  async function inspectPlayableVideoFile(filePath: string): Promise<VideoFileInspection> {
+    if (!fs.existsSync(filePath)) {
+      return {
+        valid: false,
+        sizeBytes: 0,
+        durationSec: 0,
+        width: 0,
+        height: 0,
+        hasAudio: false,
+        frameCount: 0,
+        reason: 'Video file does not exist on disk.',
+      };
+    }
+
+    const stat = fs.statSync(filePath);
+    const sizeBytes = stat.size;
+    if (sizeBytes < 8192) {
+      return {
+        valid: false,
+        sizeBytes,
+        durationSec: 0,
+        width: 0,
+        height: 0,
+        hasAudio: false,
+        frameCount: 0,
+        reason: `Video file is too small (${sizeBytes} bytes).`,
+      };
+    }
+
+    // Reject accidental HTML / JSON error responses saved as .mp4
+    try {
+      const headBuf = Buffer.alloc(Math.min(64, sizeBytes));
+      const fd = fs.openSync(filePath, 'r');
+      try {
+        fs.readSync(fd, headBuf, 0, headBuf.length, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const headAscii = headBuf.toString('utf8').trimStart().toLowerCase();
+      if (
+        headAscii.startsWith('<!doctype') ||
+        headAscii.startsWith('<html') ||
+        headAscii.startsWith('{"error') ||
+        headAscii.startsWith('error:')
+      ) {
+        return {
+          valid: false,
+          sizeBytes,
+          durationSec: 0,
+          width: 0,
+          height: 0,
+          hasAudio: false,
+          frameCount: 0,
+          reason: 'Downloaded video payload was an error page instead of an MP4.',
+        };
+      }
+    } catch {
+      // Proceed to ffprobe/ffmpeg inspection
+    }
+
+    let durationSec = 0;
+    let width = 0;
+    let height = 0;
+    let hasAudio = false;
+    let hasVideo = false;
+    let frameCount = 0;
+
     if (FFPROBE_BIN) {
       try {
         const { stdout } = await execFileAsync(
@@ -4061,9 +4137,7 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
             '-v',
             'error',
             '-show_entries',
-            'format=duration',
-            '-show_entries',
-            'stream=codec_type',
+            'format=duration:stream=codec_type,width,height,nb_frames,duration',
             '-of',
             'json',
             filePath,
@@ -4072,27 +4146,144 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
         );
         const parsed = JSON.parse(stdout || '{}') as {
           format?: { duration?: string };
-          streams?: Array<{ codec_type?: string }>;
+          streams?: Array<{
+            codec_type?: string;
+            width?: number;
+            height?: number;
+            nb_frames?: string;
+            duration?: string;
+          }>;
         };
-        const rawDur = Number.parseFloat(parsed.format?.duration || '0');
-        const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? Number(rawDur.toFixed(2)) : 8;
-        const hasAudio = Array.isArray(parsed.streams)
-          ? parsed.streams.some((s) => s.codec_type === 'audio')
-          : false;
-        return { durationSec, hasAudio };
+        const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+        const videoStream = streams.find((s) => s.codec_type === 'video');
+        hasVideo = Boolean(videoStream);
+        hasAudio = streams.some((s) => s.codec_type === 'audio');
+        if (videoStream) {
+          width = Number(videoStream.width) || 0;
+          height = Number(videoStream.height) || 0;
+          const nb = Number.parseInt(String(videoStream.nb_frames || '0'), 10);
+          if (Number.isFinite(nb) && nb > 0) {
+            frameCount = nb;
+          }
+          const streamDur = Number.parseFloat(String(videoStream.duration || '0'));
+          if (Number.isFinite(streamDur) && streamDur > 0) {
+            durationSec = Number(streamDur.toFixed(2));
+          }
+        }
+        const fmtDur = Number.parseFloat(String(parsed.format?.duration || '0'));
+        if (Number.isFinite(fmtDur) && fmtDur > 0 && durationSec <= 0) {
+          durationSec = Number(fmtDur.toFixed(2));
+        }
       } catch {
-        // Fall through to ffmpeg metadata probe
+        // Fall through to ffmpeg inspection
       }
     }
-    try {
-      const probed = await probeMediaViaFfmpeg(filePath);
-      return {
-        durationSec: probed.durationSec > 0 ? probed.durationSec : 8,
-        hasAudio: probed.hasAudio,
-      };
-    } catch {
-      return { durationSec: 8, hasAudio: false };
+
+    if (!hasVideo || durationSec <= 0 || width < 64 || height < 64) {
+      try {
+        const probed = await probeMediaViaFfmpeg(filePath);
+        if (probed.width >= 64 && probed.height >= 64) {
+          hasVideo = true;
+          width = width || probed.width;
+          height = height || probed.height;
+        }
+        if (probed.durationSec > 0 && durationSec <= 0) {
+          durationSec = probed.durationSec;
+        }
+        hasAudio = hasAudio || probed.hasAudio;
+      } catch {
+        // Keep current values
+      }
     }
+
+    // If container metadata omitted nb_frames or looks suspiciously short, count real video packets
+    if (hasVideo && frameCount < 12) {
+      try {
+        if (FFPROBE_BIN) {
+          const { stdout } = await execFileAsync(
+            FFPROBE_BIN,
+            [
+              '-v',
+              'error',
+              '-select_streams',
+              'v:0',
+              '-count_packets',
+              '-show_entries',
+              'stream=nb_read_packets',
+              '-of',
+              'default=noprint_wrappers=1:nokey=1',
+              filePath,
+            ],
+            { timeout: 20000 }
+          );
+          const pktCount = Number.parseInt((stdout || '').trim(), 10);
+          if (Number.isFinite(pktCount) && pktCount > frameCount) {
+            frameCount = pktCount;
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    if (!hasVideo || width < 64 || height < 64) {
+      return {
+        valid: false,
+        sizeBytes,
+        durationSec,
+        width,
+        height,
+        hasAudio,
+        frameCount,
+        reason: 'Generated MP4 contains no valid video stream.',
+      };
+    }
+
+    if (!Number.isFinite(durationSec) || durationSec < 1.0) {
+      return {
+        valid: false,
+        sizeBytes,
+        durationSec: Number.isFinite(durationSec) ? durationSec : 0,
+        width,
+        height,
+        hasAudio,
+        frameCount,
+        reason: `Generated video duration is empty or too short (${durationSec.toFixed(2)}s).`,
+      };
+    }
+
+    if (frameCount > 0 && frameCount < 12) {
+      return {
+        valid: false,
+        sizeBytes,
+        durationSec,
+        width,
+        height,
+        hasAudio,
+        frameCount,
+        reason: `Generated video has too few decodable frames (${frameCount}).`,
+      };
+    }
+
+    return {
+      valid: true,
+      sizeBytes,
+      durationSec,
+      width,
+      height,
+      hasAudio,
+      frameCount,
+    };
+  }
+
+  async function probeVideoMetadata(
+    filePath: string
+  ): Promise<{ durationSec: number; hasAudio: boolean }> {
+    const inspected = await inspectPlayableVideoFile(filePath);
+    if (inspected.durationSec > 0) {
+      return { durationSec: inspected.durationSec, hasAudio: inspected.hasAudio };
+    }
+    return { durationSec: 0, hasAudio: inspected.hasAudio };
   }
 
   type HoloBoxClipMode =
@@ -4130,12 +4321,26 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
     );
   }
 
+  interface LoopInteractionMeta {
+    mode: HoloBoxClipMode;
+    isRepeatingLoop: boolean;
+    anchorPath?: string;
+    targetDurationSec: number;
+    targetWidth?: number;
+    targetHeight?: number;
+    aspectRatio: '16:9' | '9:16';
+    resolution: SupportedVideoResolution;
+    generationResolution?: SupportedVideoResolution;
+    singleAnchorImage?: { type: 'image'; mime_type: string; data: string };
+    retryPrompt?: string;
+    characterName?: string;
+    startedAt: number;
+  }
+
   // Track background interaction IDs for HoloBox loops, one-shot transitions/gestures, and
-  // plain-white clips so polling always applies exact anchor-pinned zero-jump post-processing.
-  const loopInteractionRegistry = new Map<
-    string,
-    { mode: HoloBoxClipMode; isRepeatingLoop: boolean; anchorPath?: string }
-  >();
+  // plain-white clips so polling always applies exact anchor-pinned zero-jump post-processing
+  // and automatically retries if the video model emits an empty/0-second/corrupt render.
+  const loopInteractionRegistry = new Map<string, LoopInteractionMeta>();
   const plainWhiteInteractionRegistry = new Set<string>();
 
   /**
@@ -4180,13 +4385,16 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
    * keeping skin tones, shaded white garments, and audio 100% intact.
    */
   async function postProcessHoloBoxWhiteVideo(filePath: string): Promise<{ durationSec: number }> {
-    const meta = await probeVideoMetadata(filePath);
+    const inspected = await inspectPlayableVideoFile(filePath);
+    if (!inspected.valid) {
+      throw new Error(inspected.reason || 'Generated video file is empty or unreadable.');
+    }
     const tmpCleanPath = path.resolve(
       GENERATED_VIDEOS_DIR,
       `hb_white_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp4`
     );
     if (!tmpCleanPath.startsWith(GENERATED_VIDEOS_DIR + path.sep)) {
-      return { durationSec: meta.durationSec };
+      return { durationSec: inspected.durationSec };
     }
 
     try {
@@ -4207,7 +4415,7 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
         '-movflags',
         '+faststart',
       ];
-      if (meta.hasAudio) {
+      if (inspected.hasAudio) {
         ffArgs.push('-c:a', 'copy');
       } else {
         ffArgs.push('-an');
@@ -4215,17 +4423,18 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
       ffArgs.push(tmpCleanPath);
 
       await execFileAsync(FFMPEG_BIN, ffArgs, { timeout: 90000 });
-      if (fs.existsSync(tmpCleanPath) && fs.statSync(tmpCleanPath).size > 1024) {
+      const cleanedCheck = await inspectPlayableVideoFile(tmpCleanPath);
+      if (cleanedCheck.valid) {
         fs.renameSync(tmpCleanPath, filePath);
+        return { durationSec: cleanedCheck.durationSec };
       }
-      const updated = await probeVideoMetadata(filePath);
-      return { durationSec: updated.durationSec };
+      return { durationSec: inspected.durationSec };
     } catch (err) {
       console.warn(
-        'HoloBox pure-white video calibration skipped (keeping original video):',
+        'HoloBox pure-white video calibration skipped (keeping original valid video):',
         err instanceof Error ? err.message : err
       );
-      return { durationSec: meta.durationSec };
+      return { durationSec: inspected.durationSec };
     } finally {
       if (fs.existsSync(tmpCleanPath)) {
         try {
@@ -4240,48 +4449,70 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
   /**
    * Anchor-pinned zero-jump post-processor for HoloBox transparent-LCD loops & state transitions.
    *
-   * - Pins Frame 0 to the exact canonical 9:16 anchor (so switching between Idle, Speaking 1/2/3,
-   *   Listening 1/2/3, Transitions, Greeting, and Farewell NEVER jumps in height, floor line, or pose).
-   * - For repeating loops (Idle, Speaking, Listening): smoothly blends frames 0..5 out of the anchor
-   *   and blends the final 14 frames back toward the anchor ending 1 micro-step shy of 100%,
-   *   so loop-wrap onto Frame 0 has ZERO duplicate-frame stutter and ZERO jump.
-   * - For one-shot transitions & mudra clips (3s transitions, Namaste, Blessing): smoothly locks
-   *   the opening 4 frames and closing 6 frames to the exact canonical anchor for seamless kiosk handoff.
-   * - Snaps any background off-white haze to pure #FFFFFF transparent glass via HOLOBOX_WHITE_CURVE_FILTER.
+   * - Strictly validates input & output playability (never silently passes a 00:00 or corrupt MP4).
+   * - Enforces exact target duration (5.00s / 120 frames for repeating loops & 5s mudra clips,
+   *   3.00s / 72 frames for transitions) using natural gentle speed matching or smooth edge padding.
+   * - Pins Frame 0 to the exact canonical 9:16 anchor and smoothly blends the closing frames back
+   *   into the anchor so switching/looping has ZERO jump and ZERO stutter.
+   * - Caps `-loop 1` anchor input with `-t` so FFmpeg can never hang on an infinite image stream.
    */
   async function makeSeamlessLoopVideo(
     filePath: string,
-    options?: { anchorImagePath?: string; isOneShotBridge?: boolean }
-  ): Promise<{ durationSec: number }> {
-    const meta = await probeVideoMetadata(filePath);
-    const dims = await probeMediaDimensions(filePath);
-    const duration = meta.durationSec;
-    if (!Number.isFinite(duration) || duration < 1.2) {
-      return { durationSec: duration || 5 };
+    options?: {
+      anchorImagePath?: string;
+      isOneShotBridge?: boolean;
+      targetDurationSec?: number;
+      targetWidth?: number;
+      targetHeight?: number;
+      keepAnchorFile?: boolean;
     }
-
-    const fps = 24;
-    const outW = Math.max(64, Math.floor((dims?.width || 1080) / 2) * 2);
-    const outH = Math.max(64, Math.floor((dims?.height || 1920) / 2) * 2);
-    const safeTotalFrames = Math.max(28, Math.floor(duration * fps) - 1);
-    const exactDurationSec = Number((safeTotalFrames / fps).toFixed(4));
+  ): Promise<{ durationSec: number }> {
+    const rawCheck = await inspectPlayableVideoFile(filePath);
+    if (!rawCheck.valid || rawCheck.durationSec < 1.5) {
+      throw new Error(
+        rawCheck.reason ||
+          `Generated loop video was empty or too short (${rawCheck.durationSec.toFixed(2)}s).`
+      );
+    }
 
     const isOneShot = Boolean(options?.isOneShotBridge);
-    const fadeInFrames = isOneShot
-      ? Math.min(4, Math.max(2, Math.floor(safeTotalFrames / 16)))
-      : Math.min(6, Math.max(4, Math.floor(safeTotalFrames / 18)));
-    const fadeOutFrames = isOneShot
-      ? Math.min(6, Math.max(3, Math.floor(safeTotalFrames / 12)))
-      : Math.min(14, Math.max(8, Math.floor(safeTotalFrames / 8)));
+    const targetSec =
+      typeof options?.targetDurationSec === 'number' && options.targetDurationSec >= 2
+        ? options.targetDurationSec
+        : isOneShot
+          ? 3
+          : 5;
+    const fps = 24;
+    const targetFrames = Math.max(48, Math.round(targetSec * fps));
+    const exactDurationSec = Number((targetFrames / fps).toFixed(4));
+    const requestedW =
+      typeof options?.targetWidth === 'number' && options.targetWidth >= 64
+        ? options.targetWidth
+        : rawCheck.width || 1080;
+    const requestedH =
+      typeof options?.targetHeight === 'number' && options.targetHeight >= 64
+        ? options.targetHeight
+        : rawCheck.height || 1920;
+    const outW = Math.max(64, Math.floor(requestedW / 2) * 2);
+    const outH = Math.max(64, Math.floor(requestedH / 2) * 2);
 
-    if (safeTotalFrames <= fadeInFrames + fadeOutFrames + 4) {
-      return await postProcessHoloBoxWhiteVideo(filePath);
-    }
+    // Gentle natural speed normalization when the raw render is close to targetSec (e.g. 4.0s-6.4s -> 5.00s),
+    // plus tpad clone safety net so `[main]` is guaranteed to supply all `targetFrames` frames without cutting short.
+    const rawRatio = targetSec / rawCheck.durationSec;
+    const clampedPtsScale = Math.max(0.78, Math.min(1.28, rawRatio));
+    const scaledEstSec = rawCheck.durationSec * clampedPtsScale;
+    const extraPadSec =
+      scaledEstSec < targetSec + 0.25 ? Number((targetSec - scaledEstSec + 0.5).toFixed(2)) : 0;
+
+    const fadeInFrames = isOneShot
+      ? Math.min(4, Math.max(2, Math.floor(targetFrames / 16)))
+      : Math.min(6, Math.max(4, Math.floor(targetFrames / 18)));
+    const fadeOutFrames = isOneShot
+      ? Math.min(6, Math.max(3, Math.floor(targetFrames / 12)))
+      : Math.min(14, Math.max(8, Math.floor(targetFrames / 8)));
 
     const fadeInDurSec = Number((fadeInFrames / fps).toFixed(4));
-    const fadeOutStartSec = Number(((safeTotalFrames - fadeOutFrames) / fps).toFixed(4));
-    // For repeating loops, make fadeOutDur 1 frame longer than remaining frames so the final frame
-    // lands 1 micro-step before 100% anchor and wrapping to Frame 0 (100% anchor) has ZERO duplicate-frame hitch!
+    const fadeOutStartSec = Number(((targetFrames - fadeOutFrames) / fps).toFixed(4));
     const fadeOutDurSec = Number(
       (((isOneShot ? fadeOutFrames : fadeOutFrames + 1)) / fps).toFixed(4)
     );
@@ -4297,24 +4528,35 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
       `loop_tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp4`
     );
     if (!tmpLoopPath.startsWith(GENERATED_VIDEOS_DIR + path.sep)) {
-      return { durationSec: duration };
+      throw new Error('Invalid temporary path for loop post-processing.');
     }
+
+    const mainTimingChain = [
+      `setpts=(PTS-STARTPTS)*${clampedPtsScale.toFixed(4)}`,
+      `fps=${fps}`,
+      `scale=${outW}:${outH}:flags=lanczos`,
+      HOLOBOX_WHITE_CURVE_FILTER,
+      ...(extraPadSec > 0 ? [`tpad=stop_mode=clone:stop_duration=${extraPadSec}`] : []),
+      `trim=start_frame=0:end_frame=${targetFrames}`,
+      `setpts=PTS-STARTPTS`,
+    ].join(',');
 
     try {
       const ffArgs: string[] = ['-y', '-i', filePath];
       let filterComplex = '';
 
       if (hasExternalAnchor && options?.anchorImagePath) {
-        ffArgs.push('-loop', '1', '-framerate', String(fps), '-i', options.anchorImagePath);
+        // Scale & white-calibrate the single PNG frame ONCE before looping it to targetFrames (~2x faster FFmpeg pass)
+        ffArgs.push('-i', options.anchorImagePath);
         filterComplex = [
-          `[1:v]scale=${outW}:${outH}:flags=lanczos,${HOLOBOX_WHITE_CURVE_FILTER},trim=duration=${exactDurationSec},setpts=PTS-STARTPTS,format=yuv420p[anchor]`,
-          `[0:v]fps=${fps},scale=${outW}:${outH}:flags=lanczos,${HOLOBOX_WHITE_CURVE_FILTER},trim=start_frame=0:end_frame=${safeTotalFrames},setpts=PTS-STARTPTS,format=yuva420p,fade=t=in:st=0:d=${fadeInDurSec}:alpha=1,fade=t=out:st=${fadeOutStartSec}:d=${fadeOutDurSec}:alpha=1[main]`,
+          `[1:v]scale=${outW}:${outH}:flags=lanczos,${HOLOBOX_WHITE_CURVE_FILTER},format=yuv420p,loop=loop=${Math.max(1, targetFrames - 1)}:size=1:start=0,setpts=N/(${fps}*TB)[anchor]`,
+          `[0:v]${mainTimingChain},format=yuva420p,fade=t=in:st=0:d=${fadeInDurSec}:alpha=1,fade=t=out:st=${fadeOutStartSec}:d=${fadeOutDurSec}:alpha=1[main]`,
           `[anchor][main]overlay=shortest=1:format=auto,format=yuv420p[vout]`,
         ].join(';');
       } else {
         filterComplex = [
-          `[0:v]fps=${fps},scale=${outW}:${outH}:flags=lanczos,${HOLOBOX_WHITE_CURVE_FILTER},trim=start_frame=0:end_frame=${safeTotalFrames},setpts=PTS-STARTPTS,split=2[v_base][v_main]`,
-          `[v_base]trim=start_frame=0:end_frame=1,loop=-1:1:0,trim=duration=${exactDurationSec},setpts=PTS-STARTPTS,format=yuv420p[anchor]`,
+          `[0:v]${mainTimingChain},split=2[v_base][v_main]`,
+          `[v_base]trim=start_frame=0:end_frame=1,loop=-1:1:0,trim=start_frame=0:end_frame=${targetFrames},setpts=PTS-STARTPTS,format=yuv420p[anchor]`,
           `[v_main]format=yuva420p,fade=t=in:st=0:d=${fadeInDurSec}:alpha=1,fade=t=out:st=${fadeOutStartSec}:d=${fadeOutDurSec}:alpha=1[main]`,
           `[anchor][main]overlay=shortest=1:format=auto,format=yuv420p[vout]`,
         ].join(';');
@@ -4326,6 +4568,10 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
         '-map',
         '[vout]',
         '-an',
+        '-r',
+        String(fps),
+        '-t',
+        String(exactDurationSec),
         '-c:v',
         'libx264',
         '-preset',
@@ -4339,18 +4585,62 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
         tmpLoopPath
       );
 
-      await execFileAsync(FFMPEG_BIN, ffArgs, { timeout: 120000 });
-      if (fs.existsSync(tmpLoopPath) && fs.statSync(tmpLoopPath).size > 1024) {
+      await execFileAsync(FFMPEG_BIN, ffArgs, { timeout: 90000 });
+      const loopOutCheck = await inspectPlayableVideoFile(tmpLoopPath);
+      if (loopOutCheck.valid && loopOutCheck.durationSec >= targetSec - 0.35) {
         fs.renameSync(tmpLoopPath, filePath);
+        return { durationSec: loopOutCheck.durationSec };
       }
-      const updated = await probeVideoMetadata(filePath);
-      return { durationSec: updated.durationSec };
+      throw new Error(
+        loopOutCheck.reason ||
+          `Anchor-pinned loop render produced invalid duration (${loopOutCheck.durationSec}s).`
+      );
     } catch (loopErr) {
       console.warn(
-        'Anchor-pinned seamless loop FFmpeg post-process skipped (falling back to pure-white clean):',
+        'Anchor-pinned seamless loop FFmpeg pass failed; retrying clean exact-duration pure-white encode:',
         loopErr instanceof Error ? loopErr.message : loopErr
       );
-      return await postProcessHoloBoxWhiteVideo(filePath);
+      if (fs.existsSync(tmpLoopPath)) {
+        try {
+          fs.unlinkSync(tmpLoopPath);
+        } catch {
+          // ignore
+        }
+      }
+      // Clean deterministic fallback: normalize exact duration + pure-white curve + browser-safe H.264
+      const fallbackArgs = [
+        '-y',
+        '-i',
+        filePath,
+        '-vf',
+        `${mainTimingChain},format=yuv420p`,
+        '-an',
+        '-r',
+        String(fps),
+        '-t',
+        String(exactDurationSec),
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '18',
+        '-pix_fmt',
+        'yuv420p',
+        '-movflags',
+        '+faststart',
+        tmpLoopPath,
+      ];
+      await execFileAsync(FFMPEG_BIN, fallbackArgs, { timeout: 90000 });
+      const fallbackCheck = await inspectPlayableVideoFile(tmpLoopPath);
+      if (!fallbackCheck.valid || fallbackCheck.durationSec < targetSec - 0.35) {
+        throw new Error(
+          fallbackCheck.reason ||
+            `Loop post-processing produced an unplayable video (${fallbackCheck.durationSec}s).`
+        );
+      }
+      fs.renameSync(tmpLoopPath, filePath);
+      return { durationSec: fallbackCheck.durationSec };
     } finally {
       if (fs.existsSync(tmpLoopPath)) {
         try {
@@ -4359,7 +4649,7 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
           // Ignore temp cleanup errors
         }
       }
-      if (options?.anchorImagePath && fs.existsSync(options.anchorImagePath)) {
+      if (!options?.keepAnchorFile && options?.anchorImagePath && fs.existsSync(options.anchorImagePath)) {
         try {
           fs.unlinkSync(options.anchorImagePath);
         } catch {
@@ -4373,6 +4663,7 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
     id?: string;
     status?: string;
     error?: { message?: string; code?: string | number } | string;
+    errors?: Array<{ message?: string; code?: string | number } | string>;
     output_video?: { data?: string; uri?: string };
     output_text?: string;
     outputs?: Array<{ type?: string; data?: string; uri?: string; text?: string }>;
@@ -4383,6 +4674,24 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
   }
 
   function extractInteractionError(interaction: InteractionVideoPayload, fallback: string): string {
+    // Interactions API v1beta returns failures in `interaction.errors` (array of { message, code })
+    if (Array.isArray(interaction.errors) && interaction.errors.length > 0) {
+      const messages = interaction.errors
+        .map((entry) => {
+          if (typeof entry === 'string') return entry.trim();
+          if (entry && typeof entry === 'object' && entry.message) {
+            return String(entry.message).trim();
+          }
+          if (entry && typeof entry === 'object' && entry.code) {
+            return String(entry.code).trim();
+          }
+          return '';
+        })
+        .filter(Boolean);
+      if (messages.length > 0) {
+        return messages.join(' ');
+      }
+    }
     if (typeof interaction.error === 'string' && interaction.error.trim()) {
       return interaction.error.trim();
     }
@@ -4395,6 +4704,10 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
     if (Array.isArray(interaction.steps)) {
       for (let i = interaction.steps.length - 1; i >= 0; i -= 1) {
         const step = interaction.steps[i];
+        // Never treat echoed `user_input` prompt text as an error message
+        if (String(step?.type || '').toLowerCase() === 'user_input') {
+          continue;
+        }
         if (Array.isArray(step?.content)) {
           const textItem = step.content.find((c) => c.type === 'text' && c.text?.trim());
           if (textItem?.text) return textItem.text.trim().slice(0, 320);
@@ -4404,15 +4717,56 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
     return fallback;
   }
 
+  function isNonRetryableInteractionError(
+    interaction?: InteractionVideoPayload | null,
+    errorText?: string
+  ): boolean {
+    const codes: string[] = [];
+    if (interaction && Array.isArray(interaction.errors)) {
+      for (const entry of interaction.errors) {
+        if (entry && typeof entry === 'object' && entry.code !== undefined) {
+          codes.push(String(entry.code).toUpperCase());
+        }
+      }
+    }
+    if (interaction?.error && typeof interaction.error === 'object' && interaction.error.code !== undefined) {
+      codes.push(String(interaction.error.code).toUpperCase());
+    }
+    if (
+      codes.some((c) =>
+        [
+          'RESOURCE_EXHAUSTED',
+          '429',
+          'PERMISSION_DENIED',
+          '403',
+          'UNAUTHENTICATED',
+          '401',
+          'INVALID_ARGUMENT',
+          '400',
+          'FAILED_PRECONDITION',
+          'SAFETY',
+          'PROHIBITED_CONTENT',
+        ].includes(c)
+      )
+    ) {
+      return true;
+    }
+    const combined = `${errorText || ''} ${interaction ? extractInteractionError(interaction, '') : ''}`.toLowerCase();
+    return /rate limit|resource_exhausted|requests per day|quota exceeded|too many requests|upgrade your tier|billing|safety|prohibited|policy|blocked|permission denied|invalid argument/.test(
+      combined
+    );
+  }
+
   async function saveInteractionVideoToFile(
     interaction: InteractionVideoPayload,
     outputFilePath: string
-  ): Promise<void> {
+  ): Promise<VideoFileInspection> {
     let videoDataBase64: string | undefined = interaction.output_video?.data;
     let videoUri: string | undefined = interaction.output_video?.uri;
 
     if (!videoDataBase64 && !videoUri && Array.isArray(interaction.steps)) {
       for (const step of interaction.steps) {
+        if (String(step?.type || '').toLowerCase() === 'user_input') continue;
         if (Array.isArray(step.content)) {
           for (const item of step.content) {
             if (item.type === 'video') {
@@ -4433,12 +4787,10 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
       }
     }
 
+    let rawBuffer: Buffer | null = null;
     if (videoDataBase64) {
-      fs.writeFileSync(outputFilePath, Buffer.from(videoDataBase64, 'base64'));
-      return;
-    }
-
-    if (videoUri) {
+      rawBuffer = Buffer.from(videoDataBase64, 'base64');
+    } else if (videoUri) {
       const apiKey = getSanitizedGeminiApiKey();
       const separator = videoUri.includes('?') ? '&' : '?';
       const downloadUrl = videoUri.startsWith('http')
@@ -4453,16 +4805,31 @@ ${mandatoryStyleDirective || 'Maintain authentic Sattvic Hindu temple aesthetics
         throw new Error(`Failed to retrieve generated video stream (${downloadRes.status}).`);
       }
       const arrBuf = await downloadRes.arrayBuffer();
-      fs.writeFileSync(outputFilePath, Buffer.from(arrBuf));
-      return;
+      rawBuffer = Buffer.from(arrBuf);
     }
 
-    const detail = extractInteractionError(interaction, '');
-    throw new Error(
-      detail
-        ? `Video generation completed without video output: ${detail}`
-        : 'Video generation completed without a playable video payload.'
-    );
+    if (!rawBuffer || rawBuffer.length < 8192) {
+      const detail = extractInteractionError(interaction, '');
+      throw new Error(
+        detail
+          ? `Video generation completed without a valid video payload: ${detail}`
+          : `Video generation returned an empty or truncated video payload (${rawBuffer?.length || 0} bytes).`
+      );
+    }
+
+    fs.writeFileSync(outputFilePath, rawBuffer);
+    const inspection = await inspectPlayableVideoFile(outputFilePath);
+    if (!inspection.valid) {
+      try {
+        fs.unlinkSync(outputFilePath);
+      } catch {
+        // ignore cleanup
+      }
+      throw new Error(
+        inspection.reason || 'Generated video file was unreadable or contained 0 playable frames.'
+      );
+    }
+    return inspection;
   }
 
   interface PoseBindingPayload {
@@ -4897,17 +5264,35 @@ ${visionDetailLines}
           // Non-fatal: makeSeamlessLoopVideo falls back to Frame 0 extraction
         }
 
-        // Exact 2-Frame Keyframe Interpolation: Image 1 = Starting Frame (t=0s), Image 2 = Ending Frame (t=end)
-        finalVideoImageParts = [
-          { type: 'image', mime_type: loopAnchor.mimeType, data: loopAnchor.data },
-          { type: 'image', mime_type: loopAnchor.mimeType, data: loopAnchor.data },
-        ];
+        const useSingleAnchorImageToVideo =
+          resolvedHoloBoxMode === 'listening' || resolvedHoloBoxMode === 'idle';
 
-        imageRoleHeader = `EXACT 2-KEYFRAME PIXEL-LOCKED HOLOBOX ANIMATION (IMAGE 1 = EXACT FIRST FRAME, IMAGE 2 = EXACT FINAL FRAME):
+        if (useSingleAnchorImageToVideo) {
+          // Single-Frame Image-to-Video for Listening/Idle loops: avoids 2-identical-keyframe
+          // interpolation stalls/0-frame collapses on quiet closed-mouth loops while our FFmpeg
+          // anchor-pinned post-processor seamlessly blends start & end back to this exact anchor.
+          finalVideoImageParts = [
+            { type: 'image', mime_type: loopAnchor.mimeType, data: loopAnchor.data },
+          ];
+
+          imageRoleHeader = `EXACT ANCHOR IMAGE-TO-VIDEO HOLOBOX ANIMATION (IMAGE 1 = EXACT OPENING & CLOSING POSE):
+- IMAGE 1 is the EXACT starting frame (t = 0.0s) of this ${resolvedDuration} video. Animate smoothly and continuously for the full ${resolvedDuration} with natural living motion, returning gently to the exact Image 1 upright neutral stance by the final 0.5 seconds.
+- LOCKED CAMERA: Keep the camera stationary (zero zoom, zero pan, zero vertical shift, zero reframing) so feet remain on the exact same floor line, figure height stays consistent, and the grounded contact/L-shadow stays anchored identically across clips.
+- ZERO IDENTITY OR PROP DRIFT (NON-NEGOTIABLE): The person in EVERY SINGLE FRAME MUST remain 100% IDENTICAL to Image 1, exact same face, age, skin tone, hair/beard/headwear, forehead markings/tilak, exact same clothes/colors/draping/jewelry, exact same 3/4 Rembrandt form lighting, AND exact same handheld object(s): [${primaryHandheldLock}].
+- STRICTLY FORBIDDEN: NEVER alter, drop, swap, morph, resize, duplicate, or add ANY handheld object; NEVER cast a shadow onto the open pure #FFFFFF back wall behind the torso/head; NEVER add a grey studio floor slab; NEVER cut off feet or let knees/robes touch the left/right edges.`;
+        } else {
+          // Exact 2-Frame Keyframe Interpolation: Image 1 = Starting Frame (t=0s), Image 2 = Ending Frame (t=end)
+          finalVideoImageParts = [
+            { type: 'image', mime_type: loopAnchor.mimeType, data: loopAnchor.data },
+            { type: 'image', mime_type: loopAnchor.mimeType, data: loopAnchor.data },
+          ];
+
+          imageRoleHeader = `EXACT 2-KEYFRAME PIXEL-LOCKED HOLOBOX ANIMATION (IMAGE 1 = EXACT FIRST FRAME, IMAGE 2 = EXACT FINAL FRAME):
 - IMAGE 1 is the EXACT starting frame (t = 0.0s) and IMAGE 2 is the EXACT ending frame (t = ${resolvedDuration}) of this ${resolvedDuration} video.
 - ANIMATE DIRECTLY ON THIS EXACT IMAGE from Image 1 smoothly back to Image 2. Keep the camera 100% locked and frozen (zero zoom, zero pan, zero vertical shift, zero reframing) so feet stay pinned on the exact same floor line, figure height never changes, and the grounded contact/L-shadow stays anchored identically across clips.
 - ZERO IDENTITY OR PROP DRIFT (NON-NEGOTIABLE): The person in EVERY SINGLE FRAME MUST remain 100% IDENTICAL to Image 1 and Image 2, exact same face, age, skin tone, hair/beard/headwear, forehead markings/tilak, exact same clothes/colors/draping/jewelry, exact same 3/4 Rembrandt form lighting, AND exact same handheld object(s): [${primaryHandheldLock}].
 - STRICTLY FORBIDDEN: NEVER alter, drop, swap, morph, resize, duplicate, or add ANY handheld object; NEVER cast a shadow onto the open pure #FFFFFF back wall behind the torso/head; NEVER add a grey studio floor slab; NEVER cut off feet or let knees/robes touch the left/right edges.`;
+        }
       } else if (!isLoopClip && resolvedRefs.length > 0 && isPlainWhiteHoloBox) {
         // Plain-White HoloBox Introduction / Scene Video:
         // Uses the EXACT same deterministic floor line (93%), life-size height, >=10% safe margins,
@@ -5048,22 +5433,22 @@ ${visionDetailLines}
 
       const listeningVariantChoreography =
         resolvedVariant === 2
-          ? 'VARIANT 2 (THOUGHTFUL ATTENTION): Mouth gently closed in a serene welcoming smile, a gentle empathetic head tilt (~3–4 degrees) around 1.8s–3.3s with bright open eyes, then smoothly returning upright to exact Image 2 poise by 4.5s.'
+          ? 'VARIANT 2 (THOUGHTFUL ATTENTION): Continuous living 5-second attentive listening animation. Mouth remains softly closed in a warm welcoming smile. Show visible natural breathing across the chest and shoulders, bright open eyes with 2 natural blinks, a graceful empathetic head inclination (~4 degrees) with subtle receptive nod between 1.4s and 3.4s, and soft natural settling of garments before returning smoothly to the opening upright neutral poise by 4.5s–5.0s.'
           : resolvedVariant === 3
-            ? 'VARIANT 3 (WARM ENCOURAGING PRESENCE): Mouth gently closed, calm breathing, subtle warm eyebrow lift of interest around 2.3s and a gentle welcoming micro-smile, smoothly returning to exact Image 2 poise by 4.5s.'
-            : 'VARIANT 1 (ATTENTIVE NOD): Mouth gently closed in a warm welcoming smile, calm natural breathing, 1–2 quick blinks, and one subtle encouraging nod around 2.2s before smoothly returning to exact Image 2 poise by 4.5s.';
+            ? 'VARIANT 3 (WARM ENCOURAGING PRESENCE): Continuous living 5-second attentive listening animation. Mouth remains softly closed in a gentle encouraging smile. Show visible calm rhythmic chest/shoulder breathing, bright alert eyes with 2 natural blinks, a warm subtle eyebrow lift of interest and gentle forward head inclination around 1.8s–3.5s, and soft natural posture settle returning smoothly to the opening upright poise by 4.5s–5.0s.'
+            : 'VARIANT 1 (ATTENTIVE NOD): Continuous living 5-second attentive listening animation. Mouth remains softly closed in a warm welcoming smile. Show visible calm rhythmic chest/shoulder breathing throughout all 5 seconds, bright open eyes looking directly at the visitor with 2 natural blinks, and a clear gracious slow nod of understanding between 1.6s and 3.3s before returning smoothly to the opening upright neutral poise by 4.5s–5.0s.';
 
       const sharedHoloBoxLockBlock = `${loopShadowRule}
-- EXACT ANCHOR CONTINUITY: Keep the open background strictly pure #FFFFFF (RGB 255,255,255) with NO temple walls, NO pillars, NO grey studio floor slab, and NO back-wall shadows, matching Image 1 & Image 2's exact grounded shadow placement and 3/4 depth lighting.
-- LOCKED FULL-BODY FRAMING & SAFE MARGINS: Camera is 100% locked and stationary matching Image 1 & Image 2, keep 100% of the character from top of head/turban to BOTH COMPLETE FEET inside safe margins (>=10% white left/right, >=7% below feet, >=6% above head). NEVER crop feet, NEVER touch edges, NEVER zoom or shift size.`;
+- EXACT ANCHOR CONTINUITY: Keep the open background strictly pure #FFFFFF (RGB 255,255,255) with NO temple walls, NO pillars, NO grey studio floor slab, and NO back-wall shadows, matching Image 1's exact grounded shadow placement and 3/4 depth lighting.
+- LOCKED FULL-BODY FRAMING & SAFE MARGINS: Camera is 100% locked and stationary matching Image 1, keep 100% of the character from top of head/turban to BOTH COMPLETE FEET inside safe margins (>=10% white left/right, >=7% below feet, >=6% above head). NEVER crop feet, NEVER touch edges, NEVER zoom or shift size.`;
 
       const loopDirection =
         resolvedHoloBoxMode === 'idle'
           ? `\nMANDATORY FULL-BODY 9:16 HOLOBOX IDLE LOOP REQUIREMENTS (NO VISITOR PRESENT: SEAMLESS 5s):
 ${sharedHoloBoxLockBlock}
-- DISTINCT CALM IDLE PRESENCE (NOT ACTIVE LISTENING): The figure is serenely at rest when nobody is standing at the kiosk. Show ONLY slow, calm natural breathing, 1–2 relaxed natural blinks (eyes clearly open 95%+ of the clip, peaceful soft gaze), and poised stillness. Mouth stays calmly closed with a serene neutral expression, NO talking, NO active nodding, NO leaning forward as if waiting for an answer.
-- PRESERVE HANDHELD OBJECTS 100%: Keep hands and any handheld object [${primaryHandheldLock}] completely steady and unchanged.
-- EXACT ZERO-JUMP LOOP: Start directly on Image 1 and glide smoothly back to Image 2 so frame 0 and the wrap point are pixel-identical.`
+- DISTINCT CALM LIVING IDLE PRESENCE (NOT ACTIVE LISTENING): The figure is serenely at rest when nobody is standing at the kiosk. Render smooth, continuous 5-second living motion with visible slow rhythmic chest/shoulder breathing, gentle subtle weight balance, 2 relaxed natural blinks (eyes clearly open 95%+ of the clip, peaceful soft gaze), and natural subtle garment drape. Mouth stays calmly closed with a serene neutral expression, NO talking and NO active nodding.
+- PRESERVE HANDHELD OBJECTS 100%: Keep hands and any handheld object [${primaryHandheldLock}] completely intact and unchanged.
+- EXACT ZERO-JUMP LOOP: Start directly on Image 1 and settle smoothly back into the exact Image 1 neutral stance by 4.5s–5.0s.`
           : resolvedHoloBoxMode === 'speaking'
             ? `\nMANDATORY FULL-BODY 9:16 HOLOBOX SPEAKING LOOP REQUIREMENTS (VARIANT ${resolvedVariant} OF 3: SEAMLESS 5s):
 ${sharedHoloBoxLockBlock}
@@ -5074,10 +5459,10 @@ ${sharedHoloBoxLockBlock}
             : resolvedHoloBoxMode === 'listening'
               ? `\nMANDATORY FULL-BODY 9:16 HOLOBOX LISTENING LOOP REQUIREMENTS (VARIANT ${resolvedVariant} OF 3: SEAMLESS 5s):
 ${sharedHoloBoxLockBlock}
-- EYES OPEN & DIRECT EYE CONTACT (NON-NEGOTIABLE): Eyes MUST stay clearly OPEN, bright, alert, and looking directly at the camera for 95%+ of the clip (only 1–2 quick natural blinks under 0.2s).
+- EYES OPEN & DIRECT EYE CONTACT (NON-NEGOTIABLE): Eyes MUST stay clearly OPEN, bright, alert, and looking directly at the camera for 95%+ of the clip (only 2 quick natural blinks under 0.2s).
 - ${listeningVariantChoreography}
-- PRESERVE HANDHELD OBJECTS 100%: Keep hands and any handheld object [${primaryHandheldLock}] completely intact, identical, and steady in the exact same hand(s).
-- EXACT ZERO-JUMP LOOP: Begin smoothly from Image 1 (t=0s) and return cleanly to Image 2 by t=4.5s–5.0s so repeating or shuffling variants never jumps.`
+- PRESERVE HANDHELD OBJECTS 100%: Keep hands and any handheld object [${primaryHandheldLock}] completely intact and identical in the exact same hand(s).
+- FULL 5-SECOND CONTINUOUS VIDEO: Animate smoothly across the entire 5.0 seconds from Image 1 and settle gracefully back into the Image 1 neutral stance by t=4.5s–5.0s so repeating never jumps.`
               : resolvedHoloBoxMode === 'transition_idle_to_listening'
                 ? `\nMANDATORY 3-SECOND STATE TRANSITION (IDLE -> LISTENING: VISITOR APPROACHES HOLOBOX):
 ${sharedHoloBoxLockBlock}
@@ -5164,7 +5549,41 @@ ${sharedHoloBoxLockBlock}`
         ? `SET CONTINUITY (MATCH ESTABLISHED ARCHITECTURE/LIGHTING ONLY WHERE CONSISTENT WITH THE EXACT SCENE TEXT):\n${projectContinuity.promptBlock}\n\n`
         : '';
 
+      const isQuietSingleAnchorLoop =
+        isLoopClip && (resolvedHoloBoxMode === 'listening' || resolvedHoloBoxMode === 'idle');
+
+      // Fast reliable 720p synthesis for quiet 5s listening/idle loops (~23s vs 55s-300s+ at 1080p);
+      // makeSeamlessLoopVideo then upscales cleanly via Lanczos to canonicalAnchorDims (e.g. 1080x1920)
+      // pinned to the native-resolution canonical anchor PNG.
+      const videoGenerationResolution: SupportedVideoResolution = isQuietSingleAnchorLoop
+        ? '720p'
+        : resolvedResolution;
+
       const buildTurn1CompiledPrompt = (correctiveRetryNote?: string): string => {
+        if (isQuietSingleAnchorLoop) {
+          const subjectLabel = primaryRef?.name || title || 'the person in Image 1';
+          const customNoteMatch = turn1ScenePrompt.match(/Additional direction:\s*([^.\n]+(?:\.[^.\n]+)?)/i);
+          const extraDirection = customNoteMatch?.[1]?.trim()
+            ? ` Additional direction: ${customNoteMatch[1].trim()}.`
+            : '';
+          const shadowSummary =
+            resolvedShadowMode === 'none'
+              ? 'pure #FFFFFF background with no shadows'
+              : 'pure #FFFFFF background matching Image 1 subtle grounded shadow beneath the feet';
+          const motionDirective =
+            resolvedHoloBoxMode === 'idle'
+              ? 'Calm living 5-second idle presence: gentle rhythmic chest and shoulder breathing, bright open eyes with 2 natural blinks, relaxed serene closed-mouth expression, subtle natural posture balance, returning smoothly to the exact Image 1 upright stance by 4.5s–5.0s.'
+              : resolvedVariant === 2
+                ? 'Warm attentive 5-second listening animation: gentle rhythmic chest and shoulder breathing, bright open eyes looking directly at the camera with 2 natural blinks, warm closed-mouth smile, a graceful receptive head tilt (~4 degrees) and light affirming nod around 1.5s–3.4s, returning smoothly to the exact Image 1 upright posture by 4.5s–5.0s.'
+                : resolvedVariant === 3
+                  ? 'Encouraging attentive 5-second listening animation: gentle rhythmic chest and shoulder breathing, bright alert eyes looking directly at the camera with 2 natural blinks, warm closed-mouth encouraging smile, subtle eyebrow lift and slight receptive forward lean around 1.8s–3.5s, returning smoothly to the exact Image 1 upright posture by 4.5s–5.0s.'
+                  : 'Warm attentive 5-second listening animation: gentle rhythmic chest and shoulder breathing across all 5 seconds, bright open eyes looking directly at the camera with 2 natural blinks, warm closed-mouth welcoming smile, and one clear slow gracious affirming head nod around 1.6s–3.3s, returning smoothly to the exact Image 1 upright posture by 4.5s–5.0s.';
+
+          return `Locked stationary 9:16 full-body camera on ${shadowSummary}. Animate the exact person in Image 1 (${subjectLabel}) continuously for the full ${firstSegmentDuration}:
+- ${motionDirective}${extraDirection}
+- Keep the exact face, age, skin tone, hair/headwear, forehead markings/tilak, garments, feet pinned on the floor line, lighting, pure #FFFFFF background, and handheld object(s) [${primaryHandheldLock}] 100% identical to Image 1 across every frame.${correctiveRetryNote ? `\n- ${correctiveRetryNote}` : ''}`;
+        }
+
         const speechBlock = turn1SpokenLine
           ? `${buildVerbatimSpeechDirective(turn1SpokenLine, {
               segmentSec: segmentPlan[0],
@@ -5209,7 +5628,7 @@ ${
             type: 'video',
             aspect_ratio: resolvedAspectRatio,
             duration: firstSegmentDuration,
-            resolution: resolvedResolution,
+            resolution: videoGenerationResolution,
           },
         },
         { timeout: 60000 }
@@ -5291,6 +5710,25 @@ ${
         return;
       }
 
+      const loopRetryMeta: LoopInteractionMeta | null =
+        isLoopClip && resolvedHoloBoxMode
+          ? {
+              mode: resolvedHoloBoxMode,
+              isRepeatingLoop,
+              anchorPath: savedAnchorFilePath,
+              targetDurationSec: requestedTotalSec,
+              targetWidth: canonicalAnchorDims.width,
+              targetHeight: canonicalAnchorDims.height,
+              aspectRatio: resolvedAspectRatio,
+              resolution: resolvedResolution,
+              generationResolution: videoGenerationResolution,
+              singleAnchorImage: finalVideoImageParts[0],
+              retryPrompt: compiledPrompt,
+              characterName: primaryRef?.name || title,
+              startedAt: Date.now(),
+            }
+          : null;
+
       if (status === 'completed') {
         const outputFilePath = path.resolve(GENERATED_VIDEOS_DIR, `${fileKey}.mp4`);
         if (!outputFilePath.startsWith(GENERATED_VIDEOS_DIR + path.sep)) {
@@ -5302,6 +5740,9 @@ ${
           ? await makeSeamlessLoopVideo(outputFilePath, {
               anchorImagePath: savedAnchorFilePath,
               isOneShotBridge: !isRepeatingLoop,
+              targetDurationSec: requestedTotalSec,
+              targetWidth: canonicalAnchorDims.width,
+              targetHeight: canonicalAnchorDims.height,
             })
           : isPlainWhiteHoloBox
             ? await postProcessHoloBoxWhiteVideo(outputFilePath)
@@ -5320,12 +5761,8 @@ ${
         throw new Error('Video generation job did not return an interaction ID.');
       }
 
-      if (isLoopClip && resolvedHoloBoxMode) {
-        loopInteractionRegistry.set(interaction.id, {
-          mode: resolvedHoloBoxMode,
-          isRepeatingLoop,
-          anchorPath: savedAnchorFilePath,
-        });
+      if (loopRetryMeta) {
+        loopInteractionRegistry.set(interaction.id, loopRetryMeta);
       } else if (isPlainWhiteHoloBox) {
         plainWhiteInteractionRegistry.add(interaction.id);
       }
@@ -7684,26 +8121,28 @@ ${castContinuationLock}${whiteBgLock}`;
         }
       }
 
-      // 2. Deduplicated interactions.get with 120s timeout so completed 1080p/4K base64 payloads download cleanly
+      // 2. Deduplicated interactions.get with bounded timeout so completed payloads download cleanly without hanging
       let getPromise = inFlightInteractionGets.get(trimmedInteractionId);
       if (!getPromise) {
         const aiBeta = getGenAIClient('v1beta');
         getPromise = (aiBeta.interactions.get(
           trimmedInteractionId,
           undefined,
-          { timeout: 120000 }
+          { timeout: 45000 }
         ) as unknown as Promise<InteractionVideoPayload>).finally(() => {
           inFlightInteractionGets.delete(trimmedInteractionId);
         });
+        // Prevent unhandled rejection noise if an earlier poll returned pollWaitSentinel
+        getPromise.catch(() => {});
         inFlightInteractionGets.set(trimmedInteractionId, getPromise);
       }
 
-      // Wait up to 25s for the get call; if a huge completed payload is still downloading, return in_progress cleanly
+      // Wait up to 15s for the get call; if a large completed payload is still downloading, return in_progress cleanly
       const pollWaitSentinel = Symbol('poll_still_downloading');
       const getResult = await Promise.race([
         getPromise,
         new Promise<typeof pollWaitSentinel>((resolve) =>
-          setTimeout(() => resolve(pollWaitSentinel), 25000)
+          setTimeout(() => resolve(pollWaitSentinel), 15000)
         ),
       ]);
 
@@ -7717,6 +8156,183 @@ ${castContinuationLock}${whiteBgLock}`;
 
       const interaction = getResult;
       const status = String(interaction.status || '').toLowerCase();
+
+      const finalizeLoopClipWithAutomaticRetry = async (params: {
+        initialInteraction: InteractionVideoPayload | null;
+        loopMeta?: LoopInteractionMeta;
+        anchorImagePath?: string;
+        treatAsOneShotBridge: boolean;
+        jobRef: {
+          status: 'finalizing' | 'completed' | 'failed';
+          fileKey: string;
+          interactionId: string;
+          videoUrl?: string;
+          durationSec?: number;
+          phaseText?: string;
+          error?: string;
+          startedAt: number;
+          promise?: Promise<void>;
+        };
+      }): Promise<{ durationSec: number }> => {
+        const { initialInteraction, loopMeta, anchorImagePath, treatAsOneShotBridge, jobRef } = params;
+        const targetSec = loopMeta?.targetDurationSec || (treatAsOneShotBridge ? 3 : 5);
+        // Cap automatic retries to 2 total attempts (initial + 1 clean retry) so we never burn 3x daily video quota
+        const maxLoopAttempts = loopMeta?.singleAnchorImage && loopMeta?.retryPrompt ? 2 : 1;
+        let lastError: Error | null = null;
+
+        try {
+          for (let attempt = 1; attempt <= maxLoopAttempts; attempt += 1) {
+            try {
+              let attemptInteraction: InteractionVideoPayload | null =
+                attempt === 1 ? initialInteraction : null;
+
+              if (!attemptInteraction) {
+                if (!loopMeta?.singleAnchorImage || !loopMeta?.retryPrompt) {
+                  throw lastError || new Error('Loop clip render failed and cannot be retried.');
+                }
+                const modeLabel =
+                  loopMeta.mode === 'listening'
+                    ? 'listening loop'
+                    : loopMeta.mode === 'speaking'
+                      ? 'speaking loop'
+                      : 'HoloBox clip';
+                jobRef.phaseText = `Re-rendering fast ${targetSec}s ${modeLabel} (attempt ${attempt} of ${maxLoopAttempts})...`;
+
+                // Always use concise 1-image prompt + fast 720p synthesis on retry (upscaled cleanly to targetWidth x targetHeight)
+                const retryGenResolution: SupportedVideoResolution = '720p';
+                const retryPromptClean =
+                  loopMeta.mode === 'listening'
+                    ? `Locked stationary 9:16 full-body camera on pure #FFFFFF white background. Animate the exact person in Image 1 (${loopMeta.characterName || 'the subject'}) continuously for ${targetSec} seconds as a warm attentive listener: visible gentle chest/shoulder breathing, bright open eyes looking directly at camera with 2 natural blinks, warm closed-mouth smile, and one slow gracious affirming nod around 2s–3s, returning smoothly to the exact Image 1 upright pose by ${targetSec}s. Keep face, garments, markings, handheld object(s), lighting, and pure #FFFFFF background 100% identical to Image 1.`
+                    : loopMeta.mode === 'speaking'
+                      ? `Locked stationary 9:16 full-body camera on pure #FFFFFF white background. Animate the exact person in Image 1 (${loopMeta.characterName || 'the subject'}) continuously for ${targetSec} seconds speaking warmly and naturally to the visitor: clear conversational lip/mouth movement, bright open eyes looking directly at camera with 2 natural blinks, calm rhythmic breathing and subtle expressive posture, settling smoothly back to the exact Image 1 closed-mouth upright pose by ${targetSec}s. Keep face, garments, markings, handheld object(s), lighting, and pure #FFFFFF background 100% identical to Image 1.`
+                      : `${loopMeta.retryPrompt}\n\nRender a full ${targetSec}-second continuous 24fps video starting on Image 1 and returning smoothly to Image 1 by ${targetSec}s.`;
+
+                const aiBeta = getGenAIClient('v1beta');
+                let retryResp = (await aiBeta.interactions.create(
+                  {
+                    model: 'gemini-omni-1.2-flash',
+                    input: [
+                      loopMeta.singleAnchorImage,
+                      { type: 'text', text: retryPromptClean },
+                    ],
+                    background: true,
+                    store: true,
+                    stream: false,
+                    response_format: {
+                      type: 'video',
+                      aspect_ratio: loopMeta.aspectRatio || '9:16',
+                      duration: `${targetSec}s`,
+                      resolution: retryGenResolution,
+                    },
+                  },
+                  { timeout: 45000 }
+                )) as unknown as InteractionVideoPayload;
+
+                const retryStartedMs = Date.now();
+                const retryPollLimitMs = 85000;
+                while (
+                  retryResp.id &&
+                  ![
+                    'completed',
+                    'failed',
+                    'cancelled',
+                    'canceled',
+                    'incomplete',
+                    'error',
+                    'budget_exceeded',
+                    'expired',
+                  ].includes(String(retryResp.status || '').toLowerCase()) &&
+                  Date.now() - retryStartedMs < retryPollLimitMs
+                ) {
+                  await new Promise((resolve) => setTimeout(resolve, 3000));
+                  retryResp = (await aiBeta.interactions.get(
+                    retryResp.id,
+                    undefined,
+                    { timeout: 45000 }
+                  )) as unknown as InteractionVideoPayload;
+                }
+
+                const retryStatus = String(retryResp.status || '').toLowerCase();
+                if (retryStatus !== 'completed') {
+                  if (retryResp.id && retryStatus === 'in_progress') {
+                    void aiBeta.interactions.cancel(retryResp.id).catch(() => {});
+                  }
+                  const retryErrText = extractInteractionError(
+                    retryResp,
+                    `Retry ${attempt} timed out or ended with status "${retryStatus || 'failed'}".`
+                  );
+                  const errObj = new Error(retryErrText);
+                  if (isNonRetryableInteractionError(retryResp, retryErrText)) {
+                    throw Object.assign(errObj, { nonRetryable: true });
+                  }
+                  throw errObj;
+                }
+                attemptInteraction = retryResp;
+                if (retryResp.id) {
+                  jobRef.interactionId = retryResp.id;
+                }
+              }
+
+              jobRef.phaseText = `Calibrating ${targetSec}s seamless HoloBox loop...`;
+              await saveInteractionVideoToFile(attemptInteraction, outputFilePath);
+              const meta = await makeSeamlessLoopVideo(outputFilePath, {
+                anchorImagePath,
+                isOneShotBridge: treatAsOneShotBridge,
+                targetDurationSec: targetSec,
+                targetWidth: loopMeta?.targetWidth,
+                targetHeight: loopMeta?.targetHeight,
+                keepAnchorFile: true,
+              });
+              const finalCheck = await inspectPlayableVideoFile(outputFilePath);
+              if (!finalCheck.valid || finalCheck.durationSec < targetSec - 0.35) {
+                throw new Error(
+                  finalCheck.reason ||
+                    `Finalized loop duration (${finalCheck.durationSec}s) did not reach ${targetSec}s.`
+                );
+              }
+              return { durationSec: meta.durationSec };
+            } catch (attemptErr: unknown) {
+              const isHardStop = Boolean(
+                attemptErr &&
+                  typeof attemptErr === 'object' &&
+                  'nonRetryable' in attemptErr &&
+                  (attemptErr as { nonRetryable?: boolean }).nonRetryable
+              );
+              lastError =
+                attemptErr instanceof Error
+                  ? attemptErr
+                  : new Error('Loop clip render produced an empty or unreadable video.');
+              console.warn(
+                `[HoloBox loop attempt ${attempt}/${maxLoopAttempts}] failed for ${fileKey}:`,
+                lastError.message
+              );
+              if (fs.existsSync(outputFilePath)) {
+                try {
+                  fs.unlinkSync(outputFilePath);
+                } catch {
+                  // ignore cleanup error
+                }
+              }
+              if (
+                isHardStop ||
+                isNonRetryableInteractionError(null, lastError.message) ||
+                attempt >= maxLoopAttempts
+              ) {
+                throw lastError;
+              }
+            }
+          }
+          throw lastError || new Error('Failed to generate a playable 5s loop video.');
+        } finally {
+          if (anchorImagePath && fs.existsSync(anchorImagePath)) {
+            try {
+              fs.unlinkSync(anchorImagePath);
+            } catch {
+              // ignore anchor cleanup error
+            }
+          }
+        }
+      };
 
       if (status === 'completed') {
         // Re-check in case a concurrent poll already started finalization
@@ -7753,6 +8369,20 @@ ${castContinuationLock}${whiteBgLock}`;
           };
           job.promise = (async () => {
             try {
+              if (shouldRunAnchorSeamless) {
+                const meta = await finalizeLoopClipWithAutomaticRetry({
+                  initialInteraction: interaction,
+                  loopMeta,
+                  anchorImagePath,
+                  treatAsOneShotBridge,
+                  jobRef: job!,
+                });
+                job!.status = 'completed';
+                job!.videoUrl = `/api/videos/stream/${fileKey}`;
+                job!.durationSec = meta.durationSec;
+                return;
+              }
+
               await saveInteractionVideoToFile(interaction, outputFilePath);
 
               // Single-part clip verbatim spoken-word, pause, & end-cutoff verification (up to 2 corrective retries)
@@ -7883,14 +8513,9 @@ ${castContinuationLock}${whiteBgLock}`;
               }
 
               job!.phaseText = 'Finalizing and calibrating video...';
-              const meta = shouldRunAnchorSeamless
-                ? await makeSeamlessLoopVideo(outputFilePath, {
-                    anchorImagePath,
-                    isOneShotBridge: treatAsOneShotBridge,
-                  })
-                : shouldCleanHoloBoxWhite
-                  ? await postProcessHoloBoxWhiteVideo(outputFilePath)
-                  : await probeVideoMetadata(outputFilePath);
+              const meta = shouldCleanHoloBoxWhite
+                ? await postProcessHoloBoxWhiteVideo(outputFilePath)
+                : await probeVideoMetadata(outputFilePath);
               job!.status = 'completed';
               job!.videoUrl = `/api/videos/stream/${fileKey}`;
               job!.durationSec = meta.durationSec;
@@ -7951,6 +8576,73 @@ ${castContinuationLock}${whiteBgLock}`;
         status === 'requires_action'
       ) {
         const failedMeta = loopInteractionRegistry.get(trimmedInteractionId);
+        const failedReasonPreview = extractInteractionError(
+          interaction,
+          `Video generation ended with status "${status}".`
+        );
+        const nonRetryableFailure = isNonRetryableInteractionError(
+          interaction,
+          failedReasonPreview
+        );
+        // Automatically retry ONLY genuine transient failures (NEVER retry rate limits, daily quota exhaustion, safety blocks, or cancellations)
+        if (
+          failedMeta &&
+          failedMeta.singleAnchorImage &&
+          failedMeta.retryPrompt &&
+          !nonRetryableFailure &&
+          status !== 'cancelled' &&
+          status !== 'canceled' &&
+          status !== 'budget_exceeded'
+        ) {
+          loopInteractionRegistry.delete(trimmedInteractionId);
+          const anchorImagePath = failedMeta.anchorPath;
+          const treatAsOneShotBridge = !failedMeta.isRepeatingLoop;
+          const retryJob: {
+            status: 'finalizing' | 'completed' | 'failed';
+            fileKey: string;
+            interactionId: string;
+            videoUrl?: string;
+            durationSec?: number;
+            phaseText?: string;
+            error?: string;
+            startedAt: number;
+            promise?: Promise<void>;
+          } = {
+            status: 'finalizing',
+            fileKey,
+            interactionId: trimmedInteractionId,
+            phaseText: `Retrying ${failedMeta.targetDurationSec}s loop generation automatically...`,
+            startedAt: Date.now(),
+          };
+          retryJob.promise = (async () => {
+            try {
+              const meta = await finalizeLoopClipWithAutomaticRetry({
+                initialInteraction: null,
+                loopMeta: failedMeta,
+                anchorImagePath,
+                treatAsOneShotBridge,
+                jobRef: retryJob,
+              });
+              retryJob.status = 'completed';
+              retryJob.videoUrl = `/api/videos/stream/${fileKey}`;
+              retryJob.durationSec = meta.durationSec;
+            } catch (retryErr: unknown) {
+              retryJob.status = 'failed';
+              retryJob.error =
+                retryErr instanceof Error
+                  ? retryErr.message
+                  : `Video generation ended with status "${status}".`;
+            }
+          })();
+          clipFinalizationRegistry.set(trimmedInteractionId, retryJob);
+          res.json({
+            status: 'in_progress',
+            interactionStatus: 'finalizing',
+            phaseText: retryJob.phaseText,
+          });
+          return;
+        }
+
         if (failedMeta?.anchorPath && fs.existsSync(failedMeta.anchorPath)) {
           try {
             fs.unlinkSync(failedMeta.anchorPath);
@@ -7969,6 +8661,68 @@ ${castContinuationLock}${whiteBgLock}`;
           error: reason,
         });
         return;
+      }
+
+      // Stall watchdog for 3s–5s HoloBox loops: if an upstream job sits stuck in in_progress
+      // past the expected render window, cancel it immediately and trigger a fast 720p retry
+      // instead of waiting 300+ seconds to time out.
+      const activeLoopMeta = loopInteractionRegistry.get(trimmedInteractionId);
+      if (
+        activeLoopMeta &&
+        activeLoopMeta.singleAnchorImage &&
+        activeLoopMeta.retryPrompt &&
+        !clipFinalizationRegistry.has(trimmedInteractionId)
+      ) {
+        const stallThresholdMs =
+          activeLoopMeta.mode === 'listening' || activeLoopMeta.mode === 'idle' ? 75000 : 105000;
+        const elapsedMs = Date.now() - (activeLoopMeta.startedAt || 0);
+        if (elapsedMs >= stallThresholdMs) {
+          console.warn(
+            `[HoloBox loop stall watchdog] ${activeLoopMeta.mode} job ${trimmedInteractionId} stalled for ${Math.round(
+              elapsedMs / 1000
+            )}s — cancelling and restarting fast 720p retry.`
+          );
+          loopInteractionRegistry.delete(trimmedInteractionId);
+          const aiBetaCancel = getGenAIClient('v1beta');
+          void aiBetaCancel.interactions.cancel(trimmedInteractionId).catch(() => {});
+
+          const stallRetryJob: ClipFinalizationJob = {
+            status: 'finalizing',
+            fileKey,
+            interactionId: trimmedInteractionId,
+            phaseText: `Render took too long — restarting fast ${activeLoopMeta.targetDurationSec}s ${
+              activeLoopMeta.mode === 'listening' ? 'listening loop' : 'HoloBox clip'
+            }...`,
+            startedAt: Date.now(),
+          };
+          stallRetryJob.promise = (async () => {
+            try {
+              const meta = await finalizeLoopClipWithAutomaticRetry({
+                initialInteraction: null,
+                loopMeta: activeLoopMeta,
+                anchorImagePath: activeLoopMeta.anchorPath,
+                treatAsOneShotBridge: !activeLoopMeta.isRepeatingLoop,
+                jobRef: stallRetryJob,
+              });
+              stallRetryJob.status = 'completed';
+              stallRetryJob.videoUrl = `/api/videos/stream/${fileKey}`;
+              stallRetryJob.durationSec = meta.durationSec;
+            } catch (retryErr: unknown) {
+              stallRetryJob.status = 'failed';
+              stallRetryJob.error =
+                retryErr instanceof Error
+                  ? retryErr.message
+                  : 'Loop generation stalled and automatic retry failed.';
+            }
+          })();
+          clipFinalizationRegistry.set(trimmedInteractionId, stallRetryJob);
+          res.json({
+            status: 'in_progress',
+            interactionStatus: 'finalizing',
+            phaseText: stallRetryJob.phaseText,
+          });
+          return;
+        }
       }
 
       res.json({
@@ -11560,9 +12314,17 @@ ${mandatoryStyleDirective ? `\nSTYLE GUIDELINE: ${mandatoryStyleDirective}` : ''
       }
 
       if (Boolean(isLoop)) {
+        const cosmeticTargetSec = Math.max(
+          3,
+          Math.min(15, Number.parseInt(String(resolvedDuration).replace(/s$/i, ''), 10) || 5)
+        );
         loopInteractionRegistry.set(interaction.id, {
           mode: loopMode === 'listening' ? 'listening' : 'speaking',
           isRepeatingLoop: true,
+          targetDurationSec: cosmeticTargetSec,
+          aspectRatio: aspectRatio === '9:16' ? '9:16' : '16:9',
+          resolution: resolvedCosmeticResolution,
+          startedAt: Date.now(),
         });
       } else if (isPlainWhiteCosmetic) {
         plainWhiteInteractionRegistry.add(interaction.id);
@@ -11836,6 +12598,145 @@ ${mandatoryStyleDirective ? `\nSTYLE GUIDELINE: ${mandatoryStyleDirective}` : ''
     }
   });
 
+  // In-memory cache for AI-composited 800x1200 temple-arch kiosk portraits keyed by SHA-256 of Pose 1 input
+  const kioskNicheCompositeCache = new Map<string, { imageDataUrl: string; createdAt: number }>();
+
+  app.post('/api/kiosk/composite-niche-portrait', async (req: Request, res: Response) => {
+    const tmpPaths: string[] = [];
+    try {
+      await verifyAuthorizedStudioCaller(req);
+      const { imageDataUrl, characterName } = (req.body || {}) as {
+        imageDataUrl?: string;
+        characterName?: string;
+      };
+      if (typeof imageDataUrl !== 'string' || !imageDataUrl.trim()) {
+        res.status(400).json({ error: 'imageDataUrl is required.' });
+        return;
+      }
+      const match = imageDataUrl.trim().match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+      if (!match) {
+        res.status(400).json({ error: 'Invalid portrait imageDataUrl format.' });
+        return;
+      }
+      const rawMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+      const cleanBase64 = match[2].replace(/\s+/g, '');
+      const decodedBytes = Buffer.from(cleanBase64, 'base64');
+      if (decodedBytes.length < 512 || decodedBytes.length > 15 * 1024 * 1024) {
+        res.status(400).json({ error: 'Portrait image size must be between 512 bytes and 15 MB.' });
+        return;
+      }
+
+      const cacheKey = crypto.createHash('sha256').update(decodedBytes).digest('hex');
+      const cached = kioskNicheCompositeCache.get(cacheKey);
+      if (cached && Date.now() - cached.createdAt < 6 * 60 * 60 * 1000) {
+        res.json({ imageDataUrl: cached.imageDataUrl, width: 800, height: 1200, cached: true });
+        return;
+      }
+
+      const nicheCandidates = [
+        path.resolve(__dirname, 'public/assets/temple/niche.jpg'),
+        path.resolve(__dirname, 'dist/assets/temple/niche.jpg'),
+      ];
+      const nichePath = nicheCandidates.find((p) => fs.existsSync(p));
+      if (!nichePath) {
+        res.status(500).json({ error: 'Temple niche template asset is missing on the server.' });
+        return;
+      }
+      const nicheBase64 = fs.readFileSync(nichePath).toString('base64');
+
+      const aiBeta = getGenAIClient('v1beta');
+      const safeCharLabel =
+        typeof characterName === 'string' && characterName.trim()
+          ? ` (${characterName.trim().slice(0, 80)})`
+          : '';
+      const compositeResp = await aiBeta.models.generateContent({
+        model: 'gemini-nano-banana-2.1',
+        contents: {
+          parts: [
+            { inlineData: { mimeType: 'image/jpeg', data: nicheBase64 } },
+            { inlineData: { mimeType: rawMime, data: cleanBase64 } },
+            {
+              text: `EXACT TEMPLE ARCH PORTRAIT COMPOSITE (2:3 VERTICAL):
+- IMAGE 1 is the EXACT carved golden sandstone temple arch backdrop with marigold garland, carved pillars, sandstone floor, and two lit diyas. Preserve Image 1's exact carved arch border, marigold garland, sandstone wall, pillars, diyas, and warm golden lighting 100% unchanged.
+- IMAGE 2 is the EXACT character portrait${safeCharLabel} on a white studio background. Place this 100% IDENTICAL person standing or seated centered directly inside the golden sandstone arch of Image 1, removing ONLY the white background behind them.
+- STRICT IDENTITY, WHITE GARMENT & SACRED MARKING PRESERVATION: Keep the person's EXACT face, expression, age, skin tone, white/grey/dark hair or crown/headwear, EVERY white sacred forehead/neck/chest/arm marking (tilak, vibhuti, thiruman/sreechurnam), EVERY white saree/dhoti/shawl/robe, jewelry, and EVERY handheld object (staff, flag, palm-leaf scroll, instrument) 100% intact, crisp, opaque, and identical to Image 2. NEVER let the golden sandstone background bleed into white sarees, white robes, white hair, or white forehead/body markings.
+- EXACT FRAMING & LIGHTING: Center the person's head and torso horizontally inside the arch (even if holding a side staff or flag), with the top of their head/crown cleanly just below the central marigold finial with neat headroom, and their feet (if standing full-body) resting naturally on the sandstone floor with a subtle warm grounded contact shadow. Wrap gentle warm golden temple ambient light subtly around their outer edges so they look naturally photographed inside the sandstone arch.`,
+            },
+          ],
+        },
+        config: {
+          imageConfig: {
+            aspectRatio: '2:3',
+            imageSize: '1K',
+          },
+        },
+      });
+
+      const outPart = compositeResp.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+      if (!outPart?.inlineData?.data) {
+        res.status(502).json({ error: 'Temple arch compositor did not return an image.' });
+        return;
+      }
+
+      const token = `niche_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const rawOutExt = (outPart.inlineData.mimeType || '').includes('jpeg') ? '.jpg' : '.png';
+      const tmpInPath = path.resolve(GENERATED_VIDEOS_DIR, `${token}_in${rawOutExt}`);
+      const tmpOutPath = path.resolve(GENERATED_VIDEOS_DIR, `${token}_out.jpg`);
+      tmpPaths.push(tmpInPath, tmpOutPath);
+      fs.writeFileSync(tmpInPath, Buffer.from(outPart.inlineData.data, 'base64'));
+
+      // Resize cleanly to exact 800x1200 JPEG matching built-in HoloBox characters
+      await execFileAsync(
+        FFMPEG_BIN,
+        [
+          '-y',
+          '-i',
+          tmpInPath,
+          '-vf',
+          'scale=800:1200:force_original_aspect_ratio=increase:flags=lanczos,crop=800:1200',
+          '-frames:v',
+          '1',
+          '-q:v',
+          '2',
+          tmpOutPath,
+        ],
+        { timeout: 20000 }
+      );
+
+      const finalJpgBuf = fs.existsSync(tmpOutPath)
+        ? fs.readFileSync(tmpOutPath)
+        : Buffer.from(outPart.inlineData.data, 'base64');
+      const finalMime = fs.existsSync(tmpOutPath)
+        ? 'image/jpeg'
+        : outPart.inlineData.mimeType || 'image/png';
+      const resultDataUrl = `data:${finalMime};base64,${finalJpgBuf.toString('base64')}`;
+
+      if (kioskNicheCompositeCache.size >= 40) {
+        const oldestKey = kioskNicheCompositeCache.keys().next().value;
+        if (oldestKey) kioskNicheCompositeCache.delete(oldestKey);
+      }
+      kioskNicheCompositeCache.set(cacheKey, { imageDataUrl: resultDataUrl, createdAt: Date.now() });
+
+      res.json({ imageDataUrl: resultDataUrl, width: 800, height: 1200, cached: false });
+    } catch (err: unknown) {
+      const formatted = formatGeminiRouteError(
+        err,
+        'Unable to composite character portrait into the temple arch.'
+      );
+      res.status(formatted.status).json({ error: formatted.message });
+    } finally {
+      for (const p of tmpPaths) {
+        if (p && fs.existsSync(p)) {
+          try {
+            fs.unlinkSync(p);
+          } catch {
+            // ignore cleanup errors
+          }
+        }
+      }
+    }
+  });
+
   app.get('/api/bharat-heritage-live/theme-bundle.tar.gz', async (req: Request, res: Response) => {
     let stagingRoot = '';
     try {
@@ -11893,6 +12794,7 @@ ${mandatoryStyleDirective ? `\nSTYLE GUIDELINE: ${mandatoryStyleDirective}` : ''
         ['kiosk-monitor/bharat-heritage-live-theme/temple-ui-sync.css', 'temple-ui-sync.css'],
         ['kiosk-monitor/bharat-heritage-live-theme/studio-temple-override.js', 'studio-temple-override.js'],
         ['kiosk-monitor/bharat-heritage-live-theme/install-temple-ui.sh', 'install-temple-ui.sh'],
+        ['kiosk-monitor/deploy-to-hardware.sh', 'deploy-to-hardware.sh'],
         ['kiosk-monitor/kiosk-monitor-plugin.js', 'kiosk-monitor-plugin.js'],
         ['kiosk-monitor/monitor.html', 'monitor.html'],
         ['kiosk-monitor/README.md', 'README.md'],
@@ -11946,6 +12848,205 @@ ${mandatoryStyleDirective ? `\nSTYLE GUIDELINE: ${mandatoryStyleDirective}` : ''
           // Ignore temp cleanup errors
         }
       }
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Interactive Kiosk Hologram Chatbot & Speech Endpoints
+  // --------------------------------------------------------------------------
+  app.post('/api/kiosk/chat', async (req: Request, res: Response) => {
+    try {
+      await verifyAuthorizedStudioCaller(req);
+
+      const body = (req.body || {}) as {
+        guideName?: unknown;
+        guideRole?: unknown;
+        personaPrompt?: unknown;
+        languageCode?: unknown;
+        message?: unknown;
+        history?: unknown;
+      };
+
+      const guideName = String(body.guideName || 'Ramanujacharya').trim().slice(0, 80);
+      const guideRole = String(body.guideRole || 'Sacred Heritage Guide').trim().slice(0, 120);
+      const personaPrompt = String(body.personaPrompt || '').trim().slice(0, 2000);
+      const rawLang = String(body.languageCode || 'en').trim().toLowerCase();
+      const message = String(body.message || '').trim().slice(0, 800);
+
+      if (!message) {
+        res.status(400).json({ error: 'Please enter or speak a question for the guide.' });
+        return;
+      }
+
+      const languageLabelMap: Record<string, string> = {
+        en: 'English',
+        hi: 'Hindi (हिन्दी)',
+        ta: 'Tamil (தமிழ்)',
+        te: 'Telugu (తెలుగు)',
+        kn: 'Kannada (ಕನ್ನಡ)',
+        sa: 'Simple accessible Sanskrit with clear meaning (संस्कृतम्)',
+      };
+      const targetLanguage = languageLabelMap[rawLang] || 'English';
+
+      const rawHistory = Array.isArray(body.history) ? body.history.slice(-10) : [];
+      const historyLines = rawHistory
+        .map((entry) => {
+          if (!entry || typeof entry !== 'object') return '';
+          const rec = entry as { role?: unknown; text?: unknown };
+          const speaker = rec.role === 'user' ? 'Visitor' : guideName;
+          const txt = String(rec.text || '').trim().slice(0, 500);
+          return txt ? `${speaker}: ${txt}` : '';
+        })
+        .filter(Boolean);
+
+      const systemInstruction = [
+        personaPrompt ||
+          `You are ${guideName}, ${guideRole}, appearing as a living holographic heritage guide at the Hindu Heritage Hall inside the Livermore Shiva-Vishnu Temple.`,
+        'CRITICAL SPEAKING & KIOSK RULES:',
+        `- Always stay warmly in first-person character as ${guideName}.`,
+        `- Respond strictly in ${targetLanguage}.`,
+        '- Write natural spoken dialogue suitable for being read aloud by a temple hologram: 2 to 4 clear, warm sentences (under 85 words unless the visitor explicitly asks for a detailed story).',
+        '- NEVER use markdown formatting, bullet points, numbered lists, asterisks, hashtags, emojis, or stage directions in brackets.',
+        '- Be respectful, historically faithful to authentic Hindu heritage and scripture, welcoming to families, students, and seekers of all backgrounds, and never claim to be an AI language model.',
+      ].join('\n');
+
+      const promptText =
+        historyLines.length > 0
+          ? `Recent temple conversation:\n${historyLines.join('\n')}\n\nVisitor now asks:\n${message}\n\nReply directly as ${guideName}:`
+          : `Visitor asks:\n${message}\n\nReply directly as ${guideName}:`;
+
+      const ai = getGenAIClient();
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: systemInstruction,
+        input: promptText,
+        generation_config: {
+          thinking_level: 'low',
+        },
+      });
+
+      const interactionRec = interaction as unknown as {
+        output_text?: unknown;
+        outputs?: Array<{ type?: string; text?: string }>;
+      };
+      const rawReply =
+        (typeof interactionRec.output_text === 'string' ? interactionRec.output_text : '') ||
+        (Array.isArray(interactionRec.outputs)
+          ? interactionRec.outputs
+              .filter((o) => o && o.type === 'text' && typeof o.text === 'string')
+              .map((o) => o.text)
+              .join(' ')
+          : '');
+
+      const cleanedReply = rawReply
+        .replace(/[*#_`~]/g, '')
+        .replace(/\[[^\]]*\]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (!cleanedReply) {
+        res.status(502).json({ error: 'The guide did not return a response. Please try asking again.' });
+        return;
+      }
+
+      res.json({
+        reply: cleanedReply,
+        guideName,
+        languageCode: rawLang in languageLabelMap ? rawLang : 'en',
+      });
+    } catch (err: unknown) {
+      const formatted = formatGeminiRouteError(
+        err,
+        'Unable to reach the kiosk guide right now.'
+      );
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/kiosk/tts', async (req: Request, res: Response) => {
+    try {
+      await verifyAuthorizedStudioCaller(req);
+
+      const body = (req.body || {}) as {
+        text?: unknown;
+        voiceName?: unknown;
+        languageCode?: unknown;
+        style?: unknown;
+      };
+
+      const text = String(body.text || '').trim().slice(0, 1200);
+      if (!text) {
+        res.status(400).json({ error: 'Speech text is required.' });
+        return;
+      }
+
+      const allowedVoices = new Set(['Charon', 'Orus', 'Fenrir', 'Puck', 'Kore', 'Aoede', 'Zephyr']);
+      const requestedVoice = String(body.voiceName || 'Charon').trim();
+      const voice = allowedVoices.has(requestedVoice) ? requestedVoice : 'Charon';
+
+      const langLocaleMap: Record<string, string> = {
+        en: 'en-US',
+        hi: 'hi-IN',
+        ta: 'ta-IN',
+        te: 'te-IN',
+        kn: 'kn-IN',
+        sa: 'hi-IN',
+      };
+      const rawLang = String(body.languageCode || 'en').trim().toLowerCase();
+      const language = langLocaleMap[rawLang] || 'en-US';
+      const style = String(
+        body.style || 'Warm, serene, compassionate Indian spiritual scholar speaking clearly and naturally'
+      )
+        .trim()
+        .slice(0, 160);
+
+      const audioAi = getAudioTranscriptionClient();
+      const interaction = (await audioAi.interactions.create({
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
+          {
+            type: 'text',
+            text,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style,
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language,
+              voice,
+            },
+          ],
+        },
+        store: false,
+      } as Parameters<typeof audioAi.interactions.create>[0])) as {
+        output_audio?: { data?: string; mime_type?: string };
+      };
+
+      const audioData = interaction?.output_audio?.data;
+      if (!audioData) {
+        res.status(502).json({ error: 'TTS did not return audio data.' });
+        return;
+      }
+
+      res.json({
+        audioBase64: audioData,
+        mimeType: interaction?.output_audio?.mime_type || 'audio/wav',
+        voice,
+      });
+    } catch (err: unknown) {
+      const formatted = formatGeminiRouteError(
+        err,
+        'Unable to synthesize guide voice right now.'
+      );
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 

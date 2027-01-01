@@ -55,11 +55,13 @@ function normalizeKeys(keys: Array<string | null | undefined>): string[] {
   return clean;
 }
 
+const MIN_VALID_VIDEO_BYTES = 4096;
+
 export async function saveVideoBlobToVault(
   keys: string | Array<string | null | undefined>,
   blob: Blob
 ): Promise<void> {
-  if (!blob || blob.size < 16) return;
+  if (!blob || blob.size < MIN_VALID_VIDEO_BYTES) return;
   const normalized = normalizeKeys(Array.isArray(keys) ? keys : [keys]);
   if (normalized.length === 0) return;
 
@@ -109,7 +111,7 @@ export async function getVideoBlobFromVault(
         const req = store.get(key);
         req.onsuccess = () => {
           const rec = req.result as StoredVideoRecord | undefined;
-          if (rec?.blob && rec.blob.size >= 16) {
+          if (rec?.blob && rec.blob.size >= MIN_VALID_VIDEO_BYTES) {
             resolve(rec.blob);
           } else {
             resolve(null);
@@ -194,7 +196,7 @@ async function fetchVideoBlobInChunks(
       const ct = (res.headers.get('content-type') || mimeType).toLowerCase();
       if (!ct.startsWith('video/') && !ct.includes('octet-stream')) return null;
       const rawBlob = await res.blob();
-      if (!rawBlob || rawBlob.size < 16) return null;
+      if (!rawBlob || rawBlob.size < MIN_VALID_VIDEO_BYTES) return null;
       return rawBlob.type && rawBlob.type.startsWith('video/')
         ? rawBlob
         : new Blob([rawBlob], { type: ct.startsWith('video/') ? ct.split(';')[0] : mimeType });
@@ -225,7 +227,7 @@ async function fetchVideoBlobInChunks(
           const ct = (chunkRes.headers.get('content-type') || mimeType).toLowerCase();
           if (!ct.startsWith('video/') && !ct.includes('octet-stream')) return null;
           const fullBlob = await chunkRes.blob();
-          if (!fullBlob || fullBlob.size < 16) return null;
+          if (!fullBlob || fullBlob.size < MIN_VALID_VIDEO_BYTES) return null;
           return fullBlob.type && fullBlob.type.startsWith('video/')
             ? fullBlob
             : new Blob([fullBlob], { type: ct.startsWith('video/') ? ct.split(';')[0] : mimeType });
@@ -263,7 +265,7 @@ async function fetchVideoBlobInChunks(
 
       if (parts.length === 0) return null;
       const assembled = new Blob(parts, { type: mimeType });
-      if (assembled.size < 16) return null;
+      if (assembled.size < MIN_VALID_VIDEO_BYTES) return null;
       if (expectedTotal > 0 && assembled.size < expectedTotal) {
         return null;
       }
@@ -276,13 +278,71 @@ async function fetchVideoBlobInChunks(
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (!contentType.startsWith('video/')) return null;
     const rawBlob = await res.blob();
-    if (!rawBlob || rawBlob.size < 16) return null;
+    if (!rawBlob || rawBlob.size < MIN_VALID_VIDEO_BYTES) return null;
     return rawBlob.type && rawBlob.type.startsWith('video/')
       ? rawBlob
       : new Blob([rawBlob], { type: contentType.split(';')[0] || 'video/mp4' });
   } catch {
     return null;
   }
+}
+
+export async function verifyPlayableVideoBlob(
+  blob: Blob | null,
+  minDurationSec = 1.5
+): Promise<{ valid: boolean; durationSec: number; width: number; height: number }> {
+  if (!blob || blob.size < MIN_VALID_VIDEO_BYTES) {
+    return { valid: false, durationSec: 0, width: 0, height: 0 };
+  }
+  if (typeof document === 'undefined' || typeof URL === 'undefined') {
+    return { valid: true, durationSec: minDurationSec, width: 1080, height: 1920 };
+  }
+  return await new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+
+    let settled = false;
+    const finish = (result: { valid: boolean; durationSec: number; width: number; height: number }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      video.removeAttribute('src');
+      try {
+        video.load();
+      } catch {
+        // ignore
+      }
+      URL.revokeObjectURL(objectUrl);
+      resolve(result);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({ valid: false, durationSec: 0, width: 0, height: 0 });
+    }, 8000);
+
+    video.onloadedmetadata = () => {
+      const dur = Number.isFinite(video.duration) ? video.duration : 0;
+      const w = video.videoWidth || 0;
+      const h = video.videoHeight || 0;
+      finish({
+        valid: dur >= minDurationSec && w >= 64 && h >= 64,
+        durationSec: dur,
+        width: w,
+        height: h,
+      });
+    };
+
+    video.onerror = () => {
+      finish({ valid: false, durationSec: 0, width: 0, height: 0 });
+    };
+
+    video.src = objectUrl;
+  });
 }
 
 export async function cacheStreamUrlInVault(

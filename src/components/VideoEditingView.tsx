@@ -92,6 +92,7 @@ interface VideoEditingViewProps {
   user: User;
   actorName: string;
   isAdmin: boolean;
+  assignedProjectId?: string;
   studio: StudioWorkspace;
   characters: CanonicalCharacter[];
   projects: ProjectWithClips[];
@@ -333,6 +334,8 @@ function computeCropRectForAspect(
 export const VideoEditingView: React.FC<VideoEditingViewProps> = ({
   user,
   actorName,
+  isAdmin,
+  assignedProjectId = '',
   studio,
   characters,
   projects,
@@ -340,27 +343,31 @@ export const VideoEditingView: React.FC<VideoEditingViewProps> = ({
   initialSelection = null,
   onRefresh,
 }) => {
-  // Ordered projects (newest first) and playable archive videos
-  const orderedProjects = useMemo(
-    () =>
-      [...projects].sort((a, b) => {
-        const aT = (a.project.updatedAt?.toMillis?.() ?? 0) || a.project.seqNumber;
-        const bT = (b.project.updatedAt?.toMillis?.() ?? 0) || b.project.seqNumber;
-        return bT - aT;
-      }),
-    [projects]
-  );
+  // Ordered projects (newest first); contributors can ONLY edit their assigned project
+  const orderedProjects = useMemo(() => {
+    const scoped = isAdmin
+      ? projects
+      : assignedProjectId
+        ? projects.filter((p) => p.project.projectId === assignedProjectId)
+        : [];
+    return [...scoped].sort((a, b) => {
+      const aT = (a.project.updatedAt?.toMillis?.() ?? 0) || a.project.seqNumber;
+      const bT = (b.project.updatedAt?.toMillis?.() ?? 0) || b.project.seqNumber;
+      return bT - aT;
+    });
+  }, [projects, isAdmin, assignedProjectId]);
 
   const playableArchiveVideos = useMemo(
-    () => videos.filter((v) => v.status === 'completed' && Boolean(v.videoUrl)),
-    [videos]
+    () => (isAdmin ? videos.filter((v) => v.status === 'completed' && Boolean(v.videoUrl)) : []),
+    [videos, isAdmin]
   );
 
   // Source selection state
   const [sourceMode, setSourceMode] = useState<'project' | 'archive'>(
-    initialSelection?.sourceMode || 'project'
+    isAdmin ? initialSelection?.sourceMode || 'project' : 'project'
   );
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => {
+    if (!isAdmin) return assignedProjectId || '';
     if (initialSelection?.projectId) return initialSelection.projectId;
     const withVideo = orderedProjects.find((p) =>
       p.clips.some((c) => c.status === 'completed' && Boolean(c.videoUrl))
@@ -378,16 +385,27 @@ export const VideoEditingView: React.FC<VideoEditingViewProps> = ({
   // Apply external deep-link selection when navigated from Prompt Studio
   useEffect(() => {
     if (!initialSelection) return;
-    if (initialSelection.sourceMode) setSourceMode(initialSelection.sourceMode);
-    if (initialSelection.projectId) setSelectedProjectId(initialSelection.projectId);
+    if (isAdmin && initialSelection.sourceMode) setSourceMode(initialSelection.sourceMode);
+    if (initialSelection.projectId && (isAdmin || initialSelection.projectId === assignedProjectId)) {
+      setSelectedProjectId(initialSelection.projectId);
+    }
     if (initialSelection.clipId) setSelectedClipId(initialSelection.clipId);
     if (initialSelection.revisionNum !== undefined) {
       setSelectedRevisionNum(initialSelection.revisionNum);
     }
-    if (initialSelection.archiveVideoId) {
+    if (isAdmin && initialSelection.archiveVideoId) {
       setSelectedArchiveVideoId(initialSelection.archiveVideoId);
     }
-  }, [initialSelection]);
+  }, [initialSelection, isAdmin, assignedProjectId]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      if (sourceMode !== 'project') setSourceMode('project');
+      if (selectedProjectId !== assignedProjectId) {
+        setSelectedProjectId(assignedProjectId || '');
+      }
+    }
+  }, [isAdmin, assignedProjectId, sourceMode, selectedProjectId]);
 
   const activeProjectEntry = useMemo(
     () => orderedProjects.find((p) => p.project.projectId === selectedProjectId) || orderedProjects[0] || null,
@@ -1920,6 +1938,20 @@ export const VideoEditingView: React.FC<VideoEditingViewProps> = ({
   const playheadPct =
     sourceDuration > 0 ? Math.max(0, Math.min(100, (currentTime / sourceDuration) * 100)) : 0;
 
+  if (!isAdmin && orderedProjects.length === 0) {
+    return (
+      <section className="liquid-glass p-12 text-center space-y-3">
+        <Film className="w-8 h-8 text-stone-500 mx-auto" />
+        <h2 className="text-xl font-semibold text-stone-100">
+          No Introduction Video Project Assigned Yet
+        </h2>
+        <p className="text-sm text-stone-400 max-w-md mx-auto">
+          Ask a Core Admin to assign you an Introduction Video project before editing scenes.
+        </p>
+      </section>
+    );
+  }
+
   return (
     <section className="space-y-4">
       {/* TOP WORKSPACE HEADER & SOURCE BROWSER BAR */}
@@ -1933,31 +1965,33 @@ export const VideoEditingView: React.FC<VideoEditingViewProps> = ({
               </h1>
             </div>
 
-            {/* Source Mode Switch */}
-            <div className="inline-flex items-center rounded-lg border border-white/10 bg-black/35 p-0.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setSourceMode('project')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  sourceMode === 'project'
-                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/35'
-                    : 'text-stone-400 hover:text-stone-100 border border-transparent'
-                }`}
-              >
-                Project Scenes
-              </button>
-              <button
-                type="button"
-                onClick={() => setSourceMode('archive')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  sourceMode === 'archive'
-                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/35'
-                    : 'text-stone-400 hover:text-stone-100 border border-transparent'
-                }`}
-              >
-                Archive &amp; Loops ({playableArchiveVideos.length})
-              </button>
-            </div>
+            {/* Source Mode Switch (Admins can edit Projects & Archive/Loops; Contributors edit assigned project only) */}
+            {isAdmin && (
+              <div className="inline-flex items-center rounded-lg border border-white/10 bg-black/35 p-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSourceMode('project')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    sourceMode === 'project'
+                      ? 'bg-amber-500/20 text-amber-200 border border-amber-400/35'
+                      : 'text-stone-400 hover:text-stone-100 border border-transparent'
+                  }`}
+                >
+                  Project Scenes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSourceMode('archive')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    sourceMode === 'archive'
+                      ? 'bg-amber-500/20 text-amber-200 border border-amber-400/35'
+                      : 'text-stone-400 hover:text-stone-100 border border-transparent'
+                  }`}
+                >
+                  Archive &amp; Loops ({playableArchiveVideos.length})
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Primary Save / Export / Undo Toolbar */}

@@ -3,6 +3,7 @@ import { User } from 'firebase/auth';
 import {
   AlertCircle,
   Archive,
+  ArrowLeft,
   Camera,
   Check,
   CheckCircle2,
@@ -15,6 +16,7 @@ import {
   Film,
   Loader2,
   Mic,
+  MonitorPlay,
   Play,
   Plus,
   Search,
@@ -92,6 +94,7 @@ import {
   CharacterVideoSlot,
   resolveCharacterVideoForSlot,
 } from './CharacterVideoModals';
+import { KioskDeployModal } from './KioskDeployModal';
 import { ResilientImage } from './ResilientImage';
 
 interface CharacterVaultViewProps {
@@ -397,6 +400,12 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
     option: CharacterVideoOption;
   } | null>(null);
   const [assigningChar, setAssigningChar] = useState<CanonicalCharacter | null>(null);
+  const [deployingKioskModal, setDeployingKioskModal] = useState<{
+    char: CanonicalCharacter;
+    introOption: CharacterVideoOption;
+    listeningOption: CharacterVideoOption;
+    speakingOption: CharacterVideoOption;
+  } | null>(null);
 
   const allVideoOptions = useMemo(
     () => buildAllCharacterVideoOptions(videos, projects),
@@ -554,6 +563,7 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
     setErrorMsg('');
     setEditorTab('identity');
     setShowEditor(true);
+    window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
   const openEditForm = (char: CanonicalCharacter) => {
@@ -750,6 +760,12 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
     setErrorMsg('');
     setEditorTab('identity');
     setShowEditor(true);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
+  const closeEditor = () => {
+    setShowEditor(false);
+    window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
   const activeSlot = imageSlots[activeSlotIndex];
@@ -773,23 +789,32 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
     try {
       const reader = new FileReader();
       reader.onload = async () => {
-        if (typeof reader.result === 'string') {
-          const fullResDataUrl = reader.result;
-          const compressed = await compressPortraitImage(fullResDataUrl);
-          setImageSlots((prev) => {
-            const next = [...prev];
-            const existingLabel = next[activeSlotIndex]?.label;
-            next[activeSlotIndex] = {
-              url: compressed,
-              rawReferenceUrl: fullResDataUrl,
-              label:
-                existingLabel ||
-                shortPoseLabel(resolvedPosture, resolvedHairStyle, activeSlotIndex),
-            };
-            return next;
-          });
-          clearCompiledPreview();
+        try {
+          if (typeof reader.result === 'string') {
+            const fullResDataUrl = reader.result;
+            const compressed = await compressPortraitImage(fullResDataUrl);
+            setImageSlots((prev) => {
+              const next = [...prev];
+              const existingLabel = next[activeSlotIndex]?.label;
+              next[activeSlotIndex] = {
+                url: compressed,
+                rawReferenceUrl: fullResDataUrl,
+                label:
+                  existingLabel ||
+                  shortPoseLabel(resolvedPosture, resolvedHairStyle, activeSlotIndex),
+              };
+              return next;
+            });
+            clearCompiledPreview();
+          }
+        } catch (innerErr: unknown) {
+          setErrorMsg(
+            innerErr instanceof Error ? innerErr.message : 'Failed to compress uploaded pose image.'
+          );
         }
+      };
+      reader.onerror = () => {
+        setErrorMsg('Failed to read the selected image file.');
       };
       reader.readAsDataURL(file);
     } catch (err: unknown) {
@@ -1394,7 +1419,7 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
           holoboxHeightCm: safeHoloboxHeightCm,
         });
       }
-      setShowEditor(false);
+      closeEditor();
       await onRefresh();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save character.');
@@ -1439,51 +1464,42 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-amber-200/12">
-        <div>
-          <h2 className="text-3xl lg:text-4xl font-semibold text-stone-100">
-            Characters
-          </h2>
-        </div>
-
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowArchived((v) => !v)}
-            className="px-3.5 py-2 text-xs font-medium liquid-btn-secondary whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {showArchived ? 'Hide Archived' : 'Show Archived'}
-          </button>
-          <button
-            type="button"
-            onClick={openCreateForm}
-            className="px-4 py-2 text-xs font-semibold liquid-btn-primary flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Character</span>
-          </button>
-        </div>
-      </div>
-
-      {showEditor && (
-        <form
-          onSubmit={handleSaveCharacter}
-          className="liquid-glass p-5 sm:p-7 space-y-6"
-        >
-          {/* Minimal Header */}
-          <div className="flex items-center justify-between gap-4 pb-4 border-b border-amber-200/12">
-            <h3 className="text-lg sm:text-xl font-semibold text-stone-100 tracking-tight">
-              {editingChar ? `Edit ${editingChar.name}` : 'New Character'}
-            </h3>
-            <button
-              type="button"
-              onClick={() => setShowEditor(false)}
-              className="p-2 rounded-full text-stone-400 hover:text-stone-100 hover:bg-white/10 transition-colors cursor-pointer"
-              aria-label="Close character form"
-            >
-              <X className="w-4 h-4" />
-            </button>
+      {showEditor ? (
+        <>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-amber-200/12">
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={closeEditor}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-400 hover:text-amber-300 transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Characters</span>
+              </button>
+              <h2 className="text-3xl lg:text-4xl font-semibold text-stone-100">
+                {editingChar ? `Edit ${editingChar.name}` : 'New Character'}
+              </h2>
+            </div>
           </div>
+
+          <form
+            onSubmit={handleSaveCharacter}
+            className="liquid-glass p-5 sm:p-7 space-y-6"
+          >
+            {/* Minimal Header */}
+            <div className="flex items-center justify-between gap-4 pb-4 border-b border-amber-200/12">
+              <h3 className="text-lg sm:text-xl font-semibold text-stone-100 tracking-tight">
+                {editingChar ? `Character Profile · ${editingChar.name}` : 'Character Profile'}
+              </h3>
+              <button
+                type="button"
+                onClick={closeEditor}
+                className="p-2 rounded-full text-stone-400 hover:text-stone-100 hover:bg-white/10 transition-colors cursor-pointer"
+                aria-label="Close character form"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
             {/* Left Column: Portrait & 4 Poses */}
@@ -2309,7 +2325,7 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
                   <div className="flex items-center gap-2.5 ml-auto">
                     <button
                       type="button"
-                      onClick={() => setShowEditor(false)}
+                      onClick={closeEditor}
                       className="px-4 py-2.5 text-xs font-medium liquid-btn-secondary whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Cancel
@@ -2331,10 +2347,37 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
             </div>
           </div>
         </form>
-      )}
+        </>
+      ) : (
+        <>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-amber-200/12">
+            <div>
+              <h2 className="text-3xl lg:text-4xl font-semibold text-stone-100">
+                Characters
+              </h2>
+            </div>
 
-      {/* Character Cards Catalog */}
-      {displayedCharacters.length === 0 ? (
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowArchived((v) => !v)}
+                className="px-3.5 py-2 text-xs font-medium liquid-btn-secondary whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {showArchived ? 'Hide Archived' : 'Show Archived'}
+              </button>
+              <button
+                type="button"
+                onClick={openCreateForm}
+                className="px-4 py-2 text-xs font-semibold liquid-btn-primary flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Character</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Character Cards Catalog */}
+          {displayedCharacters.length === 0 ? (
         <div className="liquid-glass p-12 text-center space-y-4">
           <Users className="w-8 h-8 text-stone-500 mx-auto" />
           <h3 className="text-lg font-semibold text-stone-100">
@@ -2550,6 +2593,47 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
                       );
                     })}
                   </div>
+
+                  {introResolved.option &&
+                    listeningResolved.option &&
+                    speakingResolved.option &&
+                    isAdmin && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeployingKioskModal({
+                              char,
+                              introOption: introResolved.option!,
+                              listeningOption: listeningResolved.option!,
+                              speakingOption: speakingResolved.option!,
+                            })
+                          }
+                          title={
+                            char.kioskEnabled
+                              ? 'Character added to kiosk — click to reupload'
+                              : 'Add character to Kiosk'
+                          }
+                          className={
+                            char.kioskEnabled
+                              ? 'w-full px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-950/55 border border-emerald-400/45 text-emerald-200 hover:bg-emerald-900/60 hover:border-emerald-300/65 flex items-center justify-center gap-1.5 transition-all cursor-pointer'
+                              : 'w-full px-3.5 py-2.5 rounded-xl text-xs font-semibold liquid-btn-primary flex items-center justify-center gap-2 transition-all cursor-pointer'
+                          }
+                        >
+                          {char.kioskEnabled ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span>Character added to kiosk</span>
+                            </>
+                          ) : (
+                            <>
+                              <MonitorPlay className="w-3.5 h-3.5 shrink-0" />
+                              <span>Add to Kiosk</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
                 </div>
 
                 {/* Compact Admin / Creator Action Footer */}
@@ -2616,6 +2700,8 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
           })}
         </div>
       )}
+        </>
+      )}
 
       {playingVideoModal && (
         <CharacterVideoPlayerModal
@@ -2639,6 +2725,18 @@ export const CharacterVaultView: React.FC<CharacterVaultViewProps> = ({
           allOptions={allVideoOptions}
           user={user}
           onClose={() => setAssigningChar(null)}
+          onSaved={onRefresh}
+        />
+      )}
+
+      {deployingKioskModal && isAdmin && (
+        <KioskDeployModal
+          char={deployingKioskModal.char}
+          introOption={deployingKioskModal.introOption}
+          listeningOption={deployingKioskModal.listeningOption}
+          speakingOption={deployingKioskModal.speakingOption}
+          firebaseUser={user}
+          onClose={() => setDeployingKioskModal(null)}
           onSaved={onRefresh}
         />
       )}

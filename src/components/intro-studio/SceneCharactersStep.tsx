@@ -23,6 +23,7 @@ interface SceneCharactersStepProps {
   sceneTitle: string;
   selectedPoseRefs: string[];
   activeCharacters: CanonicalCharacter[];
+  projectCharacterIds?: string[];
   onChangeSceneTitle: (next: string) => void;
   onChangeSelectedPoseRefs: (nextRefs: string[]) => void;
   onContinueToPrompt: () => void;
@@ -33,6 +34,7 @@ export const SceneCharactersStep: React.FC<SceneCharactersStepProps> = ({
   sceneTitle,
   selectedPoseRefs,
   activeCharacters,
+  projectCharacterIds,
   onChangeSceneTitle,
   onChangeSelectedPoseRefs,
   onContinueToPrompt,
@@ -56,16 +58,28 @@ export const SceneCharactersStep: React.FC<SceneCharactersStepProps> = ({
     [selectedBindings]
   );
 
+  const projectCharIdSet = useMemo(
+    () => new Set(projectCharacterIds || []),
+    [projectCharacterIds]
+  );
+
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return activeCharacters;
-    return activeCharacters.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.honorificRole.toLowerCase().includes(q) ||
-        c.visualDescription.toLowerCase().includes(q)
-    );
-  }, [activeCharacters, searchQuery]);
+    const matched = !q
+      ? activeCharacters
+      : activeCharacters.filter(
+          (c) =>
+            c.name.toLowerCase().includes(q) ||
+            c.honorificRole.toLowerCase().includes(q) ||
+            c.visualDescription.toLowerCase().includes(q)
+        );
+    if (projectCharIdSet.size === 0) return matched;
+    return [...matched].sort((a, b) => {
+      const aIn = projectCharIdSet.has(a.charId) ? 0 : 1;
+      const bIn = projectCharIdSet.has(b.charId) ? 0 : 1;
+      return aIn - bIn;
+    });
+  }, [activeCharacters, searchQuery, projectCharIdSet]);
 
   const validPoseRefs = useMemo(
     () => selectedBindings.map((b) => b.refKey),
@@ -368,8 +382,19 @@ export const SceneCharactersStep: React.FC<SceneCharactersStepProps> = ({
                           )}
                         </div>
                         <div className="p-2.5">
-                          <p className="text-xs font-semibold text-stone-100 truncate">{char.name}</p>
-                          <p className="text-[11px] text-stone-400 truncate">{char.honorificRole}</p>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <p className="text-xs font-semibold text-stone-100 truncate">
+                              {char.name}
+                            </p>
+                            {projectCharIdSet.has(char.charId) && (
+                              <span className="text-[10px] font-medium text-amber-300 shrink-0">
+                                Project
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-stone-400 truncate">
+                            {char.honorificRole}
+                          </p>
                         </div>
                       </button>
                     );

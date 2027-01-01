@@ -1,13 +1,18 @@
 import { User } from 'firebase/auth';
 import {
+  collection,
   deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
+  limit,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -15,6 +20,7 @@ import {
   CanonicalCharacter,
   ClipPlaybackRate,
   ClipTransition,
+  CreditRequest,
   DEFAULT_CONTRIBUTOR_CREDITS,
   EffectiveStudioRole,
   emailToMemberId,
@@ -70,6 +76,7 @@ export interface StudioDataBundle {
   projects: ProjectWithClips[];
   seats: MemberSeatSlot[];
   rosterMembers: Record<string, StudioMember>;
+  creditRequests: CreditRequest[];
 }
 
 function clampString(val: unknown, min: number, max: number, fallback: string): string {
@@ -1036,6 +1043,7 @@ export async function loadStudioBundle(user: User): Promise<StudioDataBundle> {
       projects: [],
       seats: [],
       rosterMembers: {},
+      creditRequests: [],
     };
   }
 
@@ -1078,6 +1086,7 @@ export async function loadStudioBundle(user: User): Promise<StudioDataBundle> {
       projects: [],
       seats: [],
       rosterMembers: {},
+      creditRequests: [],
     };
   }
 
@@ -1189,6 +1198,22 @@ export async function loadStudioBundle(user: User): Promise<StudioDataBundle> {
     });
   }
 
+  // Load credit requests (admins see all recent studio requests; contributors see only their own)
+  let creditRequests: CreditRequest[] = [];
+  try {
+    const reqCollection = collection(db, 'studios', STUDIO_ID, 'credit_requests');
+    const reqQuery = isAdmin
+      ? query(reqCollection, limit(50))
+      : query(reqCollection, where('requesterUid', '==', user.uid), limit(25));
+    const reqSnaps = await getDocs(reqQuery);
+    creditRequests = reqSnaps.docs
+      .map((d) => withPlainPunctuation(d.data() as CreditRequest))
+      .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+  } catch {
+    // Non-fatal if rules not yet deployed or collection empty
+    creditRequests = [];
+  }
+
   return {
     studio,
     selfMember,
@@ -1202,6 +1227,7 @@ export async function loadStudioBundle(user: User): Promise<StudioDataBundle> {
     projects: rawProjects.filter((p): p is ProjectWithClips => p !== null),
     seats,
     rosterMembers,
+    creditRequests,
   };
 }
 
@@ -1406,6 +1432,45 @@ export async function createGeneratingVideo(params: {
         ? (callerMemberSnap.data() as StudioMember)
         : null;
 
+      // Contributors may ONLY generate speaking or listening loops for characters needed by their assigned project.
+      // Read assigned project doc BEFORE any transaction writes (Firestore requires all reads before writes).
+      if (!callerIsOwner && liveMember?.role === 'contributor') {
+        if (clipKind !== 'speaking' && clipKind !== 'listening') {
+          throw new Error(
+            'Contributors can only generate speaking or listening loops for characters needed by their assigned Introduction Video project.'
+          );
+        }
+        const assignedProjId =
+          typeof liveMember.assignedProjectId === 'string'
+            ? liveMember.assignedProjectId.trim()
+            : '';
+        if (!/^proj_[0-9]+$/.test(assignedProjId)) {
+          throw new Error(
+            'Ask a Core Admin to assign you an Introduction Video project before generating speaking or listening loops.'
+          );
+        }
+        if (resolvedCharIds.length !== 1) {
+          throw new Error(
+            'Select a single character from your assigned Introduction Video project to generate a speaking or listening loop.'
+          );
+        }
+        const assignedProjSnap = await tx.get(
+          doc(db, 'studios', STUDIO_ID, 'projects', assignedProjId)
+        );
+        if (!assignedProjSnap.exists()) {
+          throw new Error('Your assigned Introduction Video project could not be found.');
+        }
+        const assignedProj = assignedProjSnap.data() as VideoProject;
+        const neededCharIds = Array.isArray(assignedProj.characterIds)
+          ? assignedProj.characterIds
+          : [];
+        if (!neededCharIds.includes(resolvedCharIds[0])) {
+          throw new Error(
+            'Contributors can only generate speaking or listening loops for characters needed by their assigned Introduction Video project.'
+          );
+        }
+      }
+
       let nextVideoSeq = Math.max(liveVideoSeq + 1, preProbedVideoSeq);
       for (let probe = 0; probe < 15; probe += 1) {
         const candidateSnap = await tx.get(
@@ -1432,7 +1497,7 @@ export async function createGeneratingVideo(params: {
         if (!effectiveCredits.unlimited && durationCost > 0) {
           if (effectiveCredits.balance < durationCost) {
             throw new Error(
-              `Insufficient credits: this ${safeDuration} video requires ${durationCost} credits, and your account has ${effectiveCredits.balance} credits remaining. Ask a Studio Admin to assign credits in Team.`
+              `Insufficient credits: this ${safeDuration} video requires ${durationCost} credits, and your account has ${effectiveCredits.balance} credits remaining. Request more credits from an admin.`
             );
           }
           creditsCost = durationCost;
@@ -1497,7 +1562,11 @@ export async function createGeneratingVideo(params: {
     if (
       err instanceof Error &&
       (err.message === 'Studio workspace not found.' ||
-        err.message.startsWith('Insufficient credits:'))
+        err.message.startsWith('Insufficient credits:') ||
+        err.message.startsWith('Contributors can only') ||
+        err.message.startsWith('Ask a Core Admin') ||
+        err.message.startsWith('Select a single character') ||
+        err.message.startsWith('Your assigned Introduction Video project'))
     ) {
       throw err;
     }
@@ -1928,13 +1997,18 @@ export async function updateCanonicalCharacter(params: {
   archived: boolean;
 }): Promise<void> {
   const path = `studios/${STUDIO_ID}/characters/${params.char.charId}`;
-  if (params.imageUrl.length > MAX_CHARACTER_IMAGE_CHARS) {
+  const safeImageUrl = String(params.imageUrl || '').trim();
+  if (safeImageUrl.length < 5) {
+    throw new Error('Portrait image is missing. Please upload or generate Pose 1 before saving.');
+  }
+  if (safeImageUrl.length > MAX_CHARACTER_IMAGE_CHARS) {
     throw new Error(
       `Portrait image exceeds the ${Math.round(MAX_CHARACTER_IMAGE_CHARS / 1000)}KB pose size limit. Please re-upload or regenerate the pose.`
     );
   }
   const cleanExtras = (params.additionalImageUrls || [])
-    .filter((u) => typeof u === 'string' && u.length >= 5)
+    .map((u) => (typeof u === 'string' ? u.trim() : ''))
+    .filter((u) => u.length >= 5)
     .slice(0, 3);
   for (const extra of cleanExtras) {
     if (extra.length > MAX_CHARACTER_IMAGE_CHARS) {
@@ -1951,22 +2025,80 @@ export async function updateCanonicalCharacter(params: {
       ? Math.max(80, Math.min(180, Math.round(params.holoboxHeightCm)))
       : undefined;
 
+  const ensureBounded = (raw: unknown, prev: unknown, min: number, max: number, hardFallback: string): string => {
+    const primary = String(raw ?? '').trim();
+    if (primary.length >= min) return primary.slice(0, max);
+    const secondary = String(prev ?? '').trim();
+    if (secondary.length >= min) return secondary.slice(0, max);
+    return hardFallback.slice(0, max);
+  };
+
+  const safeName = ensureBounded(params.name, params.char.name, 2, 80, 'Heritage Character');
+  const safeRole = ensureBounded(params.honorificRole, params.char.honorificRole, 2, 100, 'Heritage Narrator');
+  const safeDesc = ensureBounded(
+    params.visualDescription,
+    params.char.visualDescription,
+    20,
+    800,
+    'Traditional Hindu Heritage Hall guide standing on a pure white studio background.'
+  );
+  const safeAttire = ensureBounded(
+    params.attireRules,
+    params.char.attireRules,
+    10,
+    500,
+    'Traditional sacred Indian heritage attire.'
+  );
+  const safeDemeanor = ensureBounded(
+    params.demeanorRules,
+    params.char.demeanorRules,
+    10,
+    400,
+    'Serene, dignified posture and respectful expression.'
+  );
+
   try {
     await updateDoc(doc(db, 'studios', STUDIO_ID, 'characters', params.char.charId), {
-      name: clampString(params.name, 2, 80, params.char.name),
-      honorificRole: clampString(params.honorificRole, 2, 100, params.char.honorificRole),
-      visualDescription: clampString(params.visualDescription, 20, 800, params.char.visualDescription),
-      attireRules: clampString(params.attireRules, 10, 500, params.char.attireRules),
-      demeanorRules: clampString(params.demeanorRules, 10, 400, params.char.demeanorRules),
-      imageUrl: params.imageUrl,
+      name: safeName,
+      honorificRole: safeRole,
+      visualDescription: safeDesc,
+      attireRules: safeAttire,
+      demeanorRules: safeDemeanor,
+      imageUrl: safeImageUrl,
       additionalImageUrls: cleanExtras,
       imageLabels: cleanLabels,
       ...(safeHoloHeight !== undefined ? { holoboxHeightCm: safeHoloHeight } : {}),
-      archived: params.archived,
+      archived: Boolean(params.archived),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    const diagPath = `${path} [img=${safeImageUrl.length} extras=${cleanExtras.map((e) => e.length).join('/')} labels=${cleanLabels.length} n=${safeName.length} r=${safeRole.length} d=${safeDesc.length} a=${safeAttire.length} m=${safeDemeanor.length} h=${safeHoloHeight ?? 'none'}]`;
+    handleFirestoreError(err, OperationType.UPDATE, diagPath);
+  }
+}
+
+async function updateCharacterFieldsWithRepair(
+  charId: string,
+  payload: Record<string, unknown>
+): Promise<void> {
+  const path = `studios/${STUDIO_ID}/characters/${charId}`;
+  const charRef = doc(db, 'studios', STUDIO_ID, 'characters', charId);
+
+  try {
+    await updateDoc(charRef, payload);
+  } catch (err) {
+    const keys = Object.keys(payload).sort().join(',');
+    const introVal = typeof payload.introVideoId === 'string' ? payload.introVideoId : '-';
+    const listenVal = typeof payload.listeningVideoId === 'string' ? payload.listeningVideoId : '-';
+    const speakVal = typeof payload.speakingVideoId === 'string' ? payload.speakingVideoId : '-';
+    const voiceVal = typeof payload.kioskVoiceName === 'string' ? payload.kioskVoiceName : '-';
+    const pLen = typeof payload.kioskPersonaPrompt === 'string' ? payload.kioskPersonaPrompt.length : -1;
+    const gLen = typeof payload.kioskGreeting === 'string' ? payload.kioskGreeting.length : -1;
+    const qInfo = Array.isArray(payload.kioskSampleQuestions)
+      ? `${payload.kioskSampleQuestions.length}(${payload.kioskSampleQuestions.map((q) => String(q).length).join('/')})`
+      : '-';
+    const diagPath = `${path} [keys=${keys} intro=${introVal} listen=${listenVal} speak=${speakVal} voice=${voiceVal} pLen=${pLen} gLen=${gLen} qs=${qInfo}]`;
+    handleFirestoreError(err, OperationType.UPDATE, diagPath);
   }
 }
 
@@ -1976,23 +2108,88 @@ export async function updateCharacterVideoAssignments(params: {
   listeningVideoId: string;
   speakingVideoId: string;
 }): Promise<void> {
-  const path = `studios/${STUDIO_ID}/characters/${params.charId}`;
   const sanitizeVideoRefId = (raw: string): string => {
     const trimmed = String(raw || '').trim();
     if (!trimmed) return '';
     return /^[a-zA-Z0-9_-]{3,64}$/.test(trimmed) ? trimmed : '';
   };
 
-  try {
-    await updateDoc(doc(db, 'studios', STUDIO_ID, 'characters', params.charId), {
-      introVideoId: sanitizeVideoRefId(params.introVideoId),
-      listeningVideoId: sanitizeVideoRefId(params.listeningVideoId),
-      speakingVideoId: sanitizeVideoRefId(params.speakingVideoId),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+  await updateCharacterFieldsWithRepair(params.charId, {
+    introVideoId: sanitizeVideoRefId(params.introVideoId),
+    listeningVideoId: sanitizeVideoRefId(params.listeningVideoId),
+    speakingVideoId: sanitizeVideoRefId(params.speakingVideoId),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function updateCharacterKioskConfig(params: {
+  charId: string;
+  kioskEnabled: boolean;
+  kioskPersonaPrompt?: string;
+  kioskGreeting?: string;
+  kioskSampleQuestions?: string[];
+  kioskVoiceName?: string;
+  kioskSyncedSignature?: string;
+  kioskAvatarId?: string;
+  introVideoId?: string;
+  listeningVideoId?: string;
+  speakingVideoId?: string;
+}): Promise<void> {
+  const sanitizeVideoRefId = (raw?: string): string | undefined => {
+    if (raw === undefined) return undefined;
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    return /^[a-zA-Z0-9_-]{3,64}$/.test(trimmed) ? trimmed : '';
+  };
+
+  const payload: Record<string, unknown> = {
+    kioskEnabled: Boolean(params.kioskEnabled),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.kioskPersonaPrompt !== undefined) {
+    payload.kioskPersonaPrompt = String(params.kioskPersonaPrompt || '').trim().slice(0, 2000);
   }
+  if (params.kioskGreeting !== undefined) {
+    payload.kioskGreeting = String(params.kioskGreeting || '').trim().slice(0, 400);
+  }
+  if (params.kioskSampleQuestions !== undefined) {
+    payload.kioskSampleQuestions = params.kioskSampleQuestions
+      .map((q) => String(q || '').trim().slice(0, 180))
+      .filter((q) => q.length >= 2)
+      .slice(0, 6);
+  }
+  if (params.kioskVoiceName !== undefined) {
+    const cleanVoice = String(params.kioskVoiceName || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 40);
+    payload.kioskVoiceName = cleanVoice;
+  }
+  if (params.kioskSyncedSignature !== undefined) {
+    const cleanSig = String(params.kioskSyncedSignature || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 200);
+    payload.kioskSyncedSignature = cleanSig;
+  }
+  if (params.kioskAvatarId !== undefined) {
+    const cleanAvatarId = String(params.kioskAvatarId || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '')
+      .slice(0, 80);
+    payload.kioskAvatarId = cleanAvatarId;
+  }
+
+  const introId = sanitizeVideoRefId(params.introVideoId);
+  if (introId !== undefined) payload.introVideoId = introId;
+  const listeningId = sanitizeVideoRefId(params.listeningVideoId);
+  if (listeningId !== undefined) payload.listeningVideoId = listeningId;
+  const speakingId = sanitizeVideoRefId(params.speakingVideoId);
+  if (speakingId !== undefined) payload.speakingVideoId = speakingId;
+
+  await updateCharacterFieldsWithRepair(params.charId, payload);
 }
 
 export async function deleteCanonicalCharacter(params: {
@@ -2030,6 +2227,7 @@ export async function assignMemberSeat(params: {
   role: StudioRole;
   unlimitedCredits?: boolean;
   creditBalance?: number;
+  assignedProjectId?: string;
 }): Promise<void> {
   const cleanEmail = params.email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
@@ -2083,9 +2281,7 @@ export async function assignMemberSeat(params: {
   const cleanName = clampString(params.displayName, 2, 80, 'Studio Contributor');
   const cleanLocation = clampString(params.locationLabel, 2, 80, 'Remote Worldwide');
 
-  const defaultUnlimited =
-    params.role !== 'contributor' ||
-    isDefaultUnlimitedMember({ email: cleanEmail, memberId, displayName: cleanName });
+  const defaultUnlimited = params.role !== 'contributor';
   const resolvedUnlimited =
     typeof params.unlimitedCredits === 'boolean' ? params.unlimitedCredits : defaultUnlimited;
   const resolvedBalance = Math.max(
@@ -2099,6 +2295,12 @@ export async function assignMemberSeat(params: {
       )
     )
   );
+  const cleanAssignedProjectId =
+    params.role === 'contributor' &&
+    typeof params.assignedProjectId === 'string' &&
+    /^proj_[0-9]+$/.test(params.assignedProjectId.trim())
+      ? params.assignedProjectId.trim()
+      : '';
 
   const batch = writeBatch(db);
 
@@ -2127,10 +2329,18 @@ export async function assignMemberSeat(params: {
     };
     if (typeof params.unlimitedCredits === 'boolean') {
       updatePayload.unlimitedCredits = params.unlimitedCredits;
+    } else if (params.role === 'contributor' && prevMember.unlimitedCredits !== true) {
+      updatePayload.unlimitedCredits = false;
     }
     if (typeof params.creditBalance === 'number') {
       updatePayload.creditBalance = resolvedBalance;
       updatePayload.creditsUsed = Math.max(0, Math.round(Number(prevMember.creditsUsed) || 0));
+    } else if (params.role === 'contributor' && typeof prevMember.creditBalance !== 'number') {
+      updatePayload.creditBalance = DEFAULT_CONTRIBUTOR_CREDITS;
+      updatePayload.creditsUsed = Math.max(0, Math.round(Number(prevMember.creditsUsed) || 0));
+    }
+    if (params.assignedProjectId !== undefined) {
+      updatePayload.assignedProjectId = cleanAssignedProjectId;
     }
     batch.update(memberRef, updatePayload);
   } else {
@@ -2147,6 +2357,7 @@ export async function assignMemberSeat(params: {
       unlimitedCredits: resolvedUnlimited,
       creditBalance: resolvedUnlimited ? 0 : resolvedBalance,
       creditsUsed: 0,
+      assignedProjectId: cleanAssignedProjectId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -2253,6 +2464,142 @@ export async function updateMemberCredits(params: {
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `${path} [op=update_credits]`);
+  }
+}
+
+export async function assignContributorProject(params: {
+  member: StudioMember;
+  projectId: string;
+}): Promise<void> {
+  if (isStudioOwnerMemberId(params.member.memberId)) {
+    throw new Error('The Owner account has access to all projects.');
+  }
+  const cleanProjectId = params.projectId.trim();
+  if (cleanProjectId && !/^proj_[0-9]+$/.test(cleanProjectId)) {
+    throw new Error('Invalid Introduction Video project selection.');
+  }
+
+  const updatePayload: Record<string, unknown> = {
+    assignedProjectId: cleanProjectId,
+    updatedAt: serverTimestamp(),
+  };
+
+  // When assigning a contributor to a project, initialize their 150-credit limit if not yet set
+  if (cleanProjectId && params.member.role === 'contributor') {
+    const hasBalance = typeof params.member.creditBalance === 'number';
+    if (!hasBalance && params.member.unlimitedCredits !== true) {
+      updatePayload.creditBalance = DEFAULT_CONTRIBUTOR_CREDITS;
+      updatePayload.creditsUsed = Math.max(0, Math.round(Number(params.member.creditsUsed) || 0));
+      updatePayload.unlimitedCredits = false;
+    }
+  }
+
+  const path = `studios/${STUDIO_ID}/members/${params.member.memberId}`;
+  try {
+    await updateDoc(doc(db, 'studios', STUDIO_ID, 'members', params.member.memberId), updatePayload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `${path} [op=assign_project proj=${cleanProjectId || 'none'}]`);
+  }
+}
+
+export async function createCreditRequest(params: {
+  user: User;
+  actorName: string;
+  projectId: string;
+  projectTitle: string;
+  requestedCredits: number;
+  reason: string;
+}): Promise<{ requestId: string }> {
+  const emailLower = (params.user.email || '').trim().toLowerCase();
+  const memberId = emailToMemberId(emailLower);
+  if (!memberId || !isValidFirestoreId(memberId)) {
+    throw new Error('Unable to identify your studio member account.');
+  }
+  const safeCredits = Math.max(10, Math.min(500, Math.round(Number(params.requestedCredits) || 100)));
+  const cleanProjectId = /^proj_[0-9]+$/.test(params.projectId.trim()) ? params.projectId.trim() : '';
+  const cleanProjectTitle = params.projectTitle.trim().slice(0, 120);
+  const cleanReason = params.reason.trim().slice(0, 400);
+  const cleanName = clampString(params.actorName, 2, 80, 'Studio Contributor');
+  const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const path = `studios/${STUDIO_ID}/credit_requests/${requestId}`;
+  try {
+    await setDoc(doc(db, 'studios', STUDIO_ID, 'credit_requests', requestId), {
+      requestId,
+      studioId: STUDIO_ID,
+      requesterUid: params.user.uid,
+      requesterMemberId: memberId,
+      requesterName: cleanName,
+      projectId: cleanProjectId,
+      projectTitle: cleanProjectTitle,
+      requestedCredits: safeCredits,
+      reason: cleanReason,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { requestId };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function resolveCreditRequest(params: {
+  adminUser: User;
+  adminName: string;
+  request: CreditRequest;
+  decision: 'approved' | 'declined';
+  reviewNote?: string;
+}): Promise<void> {
+  const reqRef = doc(db, 'studios', STUDIO_ID, 'credit_requests', params.request.requestId);
+  const memberRef = doc(db, 'studios', STUDIO_ID, 'members', params.request.requesterMemberId);
+  const cleanAdminName = clampString(params.adminName, 1, 80, 'Studio Admin');
+  const cleanNote = (params.reviewNote || '').trim().slice(0, 300);
+  const path = `studios/${STUDIO_ID}/credit_requests/${params.request.requestId} [op=resolve_${params.decision}]`;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const reqSnap = await tx.get(reqRef);
+      if (!reqSnap.exists()) {
+        throw new Error('Credit request not found.');
+      }
+      const liveReq = reqSnap.data() as CreditRequest;
+      if (liveReq.status !== 'pending') {
+        throw new Error(`This credit request was already ${liveReq.status}.`);
+      }
+
+      if (params.decision === 'approved') {
+        const memberSnap = await tx.get(memberRef);
+        if (memberSnap.exists()) {
+          const liveMember = memberSnap.data() as StudioMember;
+          const currentBalance = Math.max(0, Math.round(Number(liveMember.creditBalance) || 0));
+          const currentUsed = Math.max(0, Math.round(Number(liveMember.creditsUsed) || 0));
+          const addAmount = Math.max(10, Math.min(500, Math.round(Number(liveReq.requestedCredits) || 0)));
+          tx.update(memberRef, {
+            creditBalance: Math.min(1000000, currentBalance + addAmount),
+            creditsUsed: currentUsed,
+            unlimitedCredits: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      tx.update(reqRef, {
+        status: params.decision,
+        reviewedByUid: params.adminUser.uid,
+        reviewedByName: cleanAdminName,
+        reviewNote: cleanNote,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message === 'Credit request not found.' || err.message.startsWith('This credit request was already'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -2433,6 +2780,22 @@ export async function compressPortraitImage(sourceUrlOrDataUri: string): Promise
 // Multi-Scene Video Projects & Inbuilt Clip Editor Firestore Operations
 // =============================================================================
 
+function sanitizeProjectCharacterIds(ids?: string[]): string[] {
+  if (!Array.isArray(ids)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed.length < 3 || trimmed.length > 64) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 export async function createVideoProject(params: {
   user: User;
   actorName: string;
@@ -2443,6 +2806,7 @@ export async function createVideoProject(params: {
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
   targetDurationSec: number;
+  characterIds?: string[];
   initialPoseRefs?: string[];
   initialCharNames?: string[];
 }): Promise<{ projectId: string; firstClipId: string }> {
@@ -2452,6 +2816,7 @@ export async function createVideoProject(params: {
   const cleanDesc = params.description.trim().slice(0, 1000);
   const cleanActor = clampString(params.actorName, 2, 80, 'Studio Member');
   const clampedTarget = Math.max(30, Math.min(900, Math.round(params.targetDurationSec || 120)));
+  const cleanCharacterIds = sanitizeProjectCharacterIds(params.characterIds);
 
   // Step 1: Atomically increment latestProjectSeq & create Project doc using live server counter
   let diagPath = `studios/${STUDIO_ID}/projects/proj_1`;
@@ -2494,6 +2859,7 @@ export async function createVideoProject(params: {
         aspectRatio: params.aspectRatio,
         resolution: params.resolution,
         targetDurationSec: clampedTarget,
+        characterIds: cleanCharacterIds,
         clipIds: [firstClipId],
         latestClipSeq: 1,
         renderVersion: 0,
@@ -2568,10 +2934,11 @@ export async function updateVideoProjectSettings(params: {
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
   targetDurationSec: number;
+  characterIds?: string[];
 }): Promise<void> {
   const path = `studios/${STUDIO_ID}/projects/${params.projectId}`;
   try {
-    await updateDoc(doc(db, 'studios', STUDIO_ID, 'projects', params.projectId), {
+    const payload: Record<string, unknown> = {
       title: clampString(params.title, 2, 120, 'Heritage Film Project'),
       description: params.description.trim().slice(0, 1000),
       category: params.category,
@@ -2579,6 +2946,25 @@ export async function updateVideoProjectSettings(params: {
       aspectRatio: params.aspectRatio,
       resolution: params.resolution,
       targetDurationSec: Math.max(30, Math.min(900, Math.round(params.targetDurationSec || 120))),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.characterIds !== undefined) {
+      payload.characterIds = sanitizeProjectCharacterIds(params.characterIds);
+    }
+    await updateDoc(doc(db, 'studios', STUDIO_ID, 'projects', params.projectId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateVideoProjectCharacters(params: {
+  projectId: string;
+  characterIds: string[];
+}): Promise<void> {
+  const path = `studios/${STUDIO_ID}/projects/${params.projectId}`;
+  try {
+    await updateDoc(doc(db, 'studios', STUDIO_ID, 'projects', params.projectId), {
+      characterIds: sanitizeProjectCharacterIds(params.characterIds),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -3181,12 +3567,20 @@ export async function startProjectClip(params: {
       let ledgerEntryId = UNBILLED_ENTRY_ID;
 
       if (!callerIsOwner && callerMemberRef && liveMember) {
+        if (
+          liveMember.role === 'contributor' &&
+          liveMember.assignedProjectId !== params.projectId
+        ) {
+          throw new Error(
+            'You can only generate videos for your assigned Introduction Video project.'
+          );
+        }
         const effectiveCredits = getEffectiveMemberCredits(liveMember.role, liveMember);
         const durationCost = getVideoCreditCost(safeDuration, params.modelTier || 'standard_hd');
         if (!effectiveCredits.unlimited && durationCost > 0) {
           if (effectiveCredits.balance < durationCost) {
             throw new Error(
-              `Insufficient credits: this ${safeDuration} scene requires ${durationCost} credits, and your account has ${effectiveCredits.balance} credits remaining. Ask a Studio Admin to assign credits in Team.`
+              `Insufficient credits: this ${safeDuration} scene requires ${durationCost} credits, and your account has ${effectiveCredits.balance} credits remaining. Use Request More Credits above to ask a Core Admin for more.`
             );
           }
           creditsCost = durationCost;
@@ -3231,7 +3625,9 @@ export async function startProjectClip(params: {
   } catch (err) {
     if (
       err instanceof Error &&
-      (err.message === 'Scene clip not found.' || err.message.startsWith('Insufficient credits:'))
+      (err.message === 'Scene clip not found.' ||
+        err.message.startsWith('Insufficient credits:') ||
+        err.message.startsWith('You can only generate videos'))
     ) {
       throw err;
     }

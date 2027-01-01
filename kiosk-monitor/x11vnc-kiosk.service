@@ -8,11 +8,13 @@ Type=simple
 User=root
 Restart=always
 RestartSec=3
+Nice=10
+CPUQuota=35%
 # Wait up to 30 seconds for LightDM Xauthority file to become available after boot
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do [ -f /var/run/lightdm/root/:0 ] && exit 0; sleep 1; done; exit 1'
 # Captures existing physical X11 display :0, bound strictly to 127.0.0.1:5900,
-# tuned for low CPU usage on Rockchip RK3588 (-noxdamage -defer 30 -wait 30 -ncache 0)
-ExecStart=/usr/bin/x11vnc -display :0 -auth /var/run/lightdm/root/:0 -forever -shared -localhost -rfbport 5900 -noxdamage -defer 30 -wait 30 -ncache 0 -nopw -o /var/log/x11vnc-kiosk.log
+# napping when idle (-noxdamage -defer 40 -wait 40 -ncache 0) so Chromium stays instant
+ExecStart=/usr/bin/x11vnc -display :0 -auth /var/run/lightdm/root/:0 -forever -shared -localhost -rfbport 5900 -scale 1/2 -noxdamage -defer 40 -wait 40 -ncache 0 -nopw -o /var/log/x11vnc-kiosk.log
 StandardOutput=journal
 StandardError=journal
 

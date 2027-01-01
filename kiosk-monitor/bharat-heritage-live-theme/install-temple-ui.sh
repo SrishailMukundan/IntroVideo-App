@@ -45,11 +45,17 @@ echo "=== 1/6 Detected live BharatHeritageLive software at: ${APP_DIR} ==="
 BACKUP_DIR="${APP_DIR}/.backups/temple-ui-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "${BACKUP_DIR}"
 mkdir -p "${APP_DIR}/bharat-heritage-live-theme/temple"
+mkdir -p "${APP_DIR}/bharat-heritage-live-theme/videos"
 
-echo "=== 2/6 Installing updated 3D temple model (world.js + textures), override module & evening UI CSS ==="
+echo "=== 2/6 Installing 3D temple model (world.js + textures), override module & evening UI CSS ==="
 cp -f "${SCRIPT_DIR}/temple-ui-sync.css" "${APP_DIR}/bharat-heritage-live-theme/temple-ui-sync.css"
 if [ -f "${SCRIPT_DIR}/studio-temple-override.js" ]; then
   cp -f "${SCRIPT_DIR}/studio-temple-override.js" "${APP_DIR}/bharat-heritage-live-theme/studio-temple-override.js"
+fi
+# Remove any previously installed custom management-app.html so the built-in /management/avatars UI runs untouched
+if [ -f "${APP_DIR}/bharat-heritage-live-theme/management-app.html" ]; then
+  cp -a "${APP_DIR}/bharat-heritage-live-theme/management-app.html" "${BACKUP_DIR}/management-app.html"
+  rm -f "${APP_DIR}/bharat-heritage-live-theme/management-app.html"
 fi
 
 for asset in world.js corridor.jpg gateway.webp gopuram.webp lamp.webp niche.jpg sanctum.webp; do
@@ -191,6 +197,26 @@ if [ -f "${SCRIPT_DIR}/kiosk-monitor-plugin.js" ]; then
   cp -f "${SCRIPT_DIR}/kiosk-monitor-plugin.js" "${APP_DIR}/kiosk-monitor-plugin.js"
   echo "  -> Updated ${APP_DIR}/kiosk-monitor-plugin.js"
 fi
+if [ -n "${ADD_ORIGIN:-}" ] && [ -f "${APP_DIR}/.monitor.env" ]; then
+  CLEAN_ORIGIN="${ADD_ORIGIN%/}"
+  if ! grep -Fq "${CLEAN_ORIGIN}" "${APP_DIR}/.monitor.env"; then
+    if grep -q '^ALLOWED_MONITOR_ORIGINS=' "${APP_DIR}/.monitor.env"; then
+      sed -i.bak -E "s|^(ALLOWED_MONITOR_ORIGINS=[\"']?)([^\"']*)([\"']?)$|\1\2,${CLEAN_ORIGIN}\3|" "${APP_DIR}/.monitor.env"
+    else
+      printf '\nALLOWED_MONITOR_ORIGINS=%s\n' "${CLEAN_ORIGIN}" >> "${APP_DIR}/.monitor.env"
+    fi
+    echo "  -> Added ${CLEAN_ORIGIN} to ALLOWED_MONITOR_ORIGINS in ${APP_DIR}/.monitor.env"
+  fi
+fi
+if [ -n "${MGMT_USER:-}" ] && [ -n "${MGMT_PASS:-}" ] && [ -f "${APP_DIR}/.monitor.env" ]; then
+  ORIG_MODE="$(stat -c '%a' "${APP_DIR}/.monitor.env" 2>/dev/null || echo '640')"
+  grep -vE '^(MANAGEMENT_USERNAME|MANAGEMENT_PASSWORD)=' "${APP_DIR}/.monitor.env" > "${APP_DIR}/.monitor.env.tmp" || true
+  printf 'MANAGEMENT_USERNAME=%s\nMANAGEMENT_PASSWORD=%s\n' "${MGMT_USER}" "${MGMT_PASS}" >> "${APP_DIR}/.monitor.env.tmp"
+  cat "${APP_DIR}/.monitor.env.tmp" > "${APP_DIR}/.monitor.env"
+  rm -f "${APP_DIR}/.monitor.env.tmp"
+  chmod "${ORIG_MODE}" "${APP_DIR}/.monitor.env" 2>/dev/null || true
+  echo "  -> Saved /management credentials in ${APP_DIR}/.monitor.env for automatic Studio login"
+fi
 if [ -f "${SCRIPT_DIR}/monitor.html" ] && [ -d "${APP_DIR}/public" ]; then
   if [ -f "${APP_DIR}/public/monitor.html" ]; then
     mkdir -p "${BACKUP_DIR}/public"
@@ -236,18 +262,122 @@ EOF
 
 bash "${STARTUP_HELPER}" || true
 
+echo "=== 4b/6 Optimizing HoloBox live streaming (ffmpeg + low-latency VNC/SSH tunnel) ==="
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo "  -> Installing ffmpeg for smooth 30fps Hologram video streaming..."
+  if sudo -n apt-get update -qq 2>/dev/null && sudo -n apt-get install -y -qq ffmpeg 2>/dev/null; then
+    echo "  -> Installed ffmpeg on HoloBox."
+  else
+    sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg || echo "  -> WARNING: Could not install ffmpeg automatically; Live Feed will use tuned VNC fallback."
+  fi
+fi
+
+# Ensure server.js user can read physical X11 display :0 for zero-latency x11grab
+XHOST_HELPER="${APP_DIR}/bharat-heritage-live-theme/allow-local-x11-capture.sh"
+cat > "${XHOST_HELPER}" << 'XHOST_EOF'
+#!/usr/bin/env bash
+if command -v xhost >/dev/null 2>&1; then
+  HOLO_XAUTH="${XAUTHORITY:-$HOME/.Xauthority}"
+  [ -f "/var/run/lightdm/root/:0" ] && [ -r "/var/run/lightdm/root/:0" ] && HOLO_XAUTH="/var/run/lightdm/root/:0"
+  DISPLAY=:0 XAUTHORITY="${HOLO_XAUTH}" xhost +SI:localuser:teamhd +SI:localuser:heritage_hologram >/dev/null 2>&1 \
+    || sudo -n -u teamhd DISPLAY=:0 XAUTHORITY=/home/teamhd/.Xauthority xhost +SI:localuser:teamhd +SI:localuser:heritage_hologram >/dev/null 2>&1 \
+    || sudo -n DISPLAY=:0 XAUTHORITY=/var/run/lightdm/root/:0 xhost +SI:localuser:teamhd +SI:localuser:heritage_hologram >/dev/null 2>&1 \
+    || true
+fi
+XHOST_EOF
+chmod +x "${XHOST_HELPER}"
+cat > "${AUTOSTART_DIR}/bharat-heritage-live-x11-capture.desktop" << EOF
+[Desktop Entry]
+Type=Application
+Name=Bharat Heritage Live X11 Stream Capture Access
+Exec=${XHOST_HELPER}
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+bash "${XHOST_HELPER}" || true
+
+# Tune Hologram x11vnc fallback (allow idle napping + Nice=10 + CPUQuota=35% so Chromium & video never stutter)
+TUNED_SERVICES=()
+for vnc_unit in /etc/systemd/system/x11vnc-hologram.service /etc/systemd/system/x11vnc-kiosk.service; do
+  if [ -f "$vnc_unit" ] && (grep -qE -- '-nonap|-threads|-wait (5|10)\b' "$vnc_unit" || ! grep -q '^Nice=10' "$vnc_unit" || ! grep -q '\-scale 1/2' "$vnc_unit"); then
+    sudo -n sed -i -E 's|(-scale 1/2 )?(-threads )?-noxdamage -defer [0-9]+ -wait [0-9]+( -nonap)?|-scale 1/2 -noxdamage -defer 40 -wait 40|g' "$vnc_unit" 2>/dev/null \
+      || sudo sed -i -E 's|(-scale 1/2 )?(-threads )?-noxdamage -defer [0-9]+ -wait [0-9]+( -nonap)?|-scale 1/2 -noxdamage -defer 40 -wait 40|g' "$vnc_unit" || true
+    if ! grep -q '^Nice=10' "$vnc_unit"; then
+      sudo -n sed -i '/^RestartSec=/a Nice=10\nCPUQuota=35%' "$vnc_unit" 2>/dev/null \
+        || sudo sed -i '/^RestartSec=/a Nice=10\nCPUQuota=35%' "$vnc_unit" || true
+    fi
+    TUNED_SERVICES+=("$(basename "$vnc_unit")")
+  fi
+done
+if [ -f "/etc/systemd/system/kiosk-vnc-tunnel.service" ] && ! grep -q 'Compression=no' "/etc/systemd/system/kiosk-vnc-tunnel.service"; then
+  sudo -n sed -i -E 's|(-o BatchMode=yes)|\1 -o Compression=no -o IPQoS=lowdelay|g' "/etc/systemd/system/kiosk-vnc-tunnel.service" 2>/dev/null \
+    || sudo sed -i -E 's|(-o BatchMode=yes)|\1 -o Compression=no -o IPQoS=lowdelay|g' "/etc/systemd/system/kiosk-vnc-tunnel.service" || true
+  TUNED_SERVICES+=("kiosk-vnc-tunnel.service")
+fi
+if [ "${#TUNED_SERVICES[@]}" -gt 0 ]; then
+  sudo -n systemctl daemon-reload 2>/dev/null || sudo systemctl daemon-reload || true
+  for svc in "${TUNED_SERVICES[@]}"; do
+    sudo -n systemctl restart "$svc" 2>/dev/null || sudo systemctl restart "$svc" || true
+    echo "  -> Tuned and restarted ${svc}"
+  done
+fi
+
 echo "=== 5/6 Reloading live BharatHeritageLive server & refreshing Hologram display ==="
-# Restart whichever manager owns the live server (systemd service or pm2)
-LIVE_SVC="$(systemctl list-units --type=service --state=running 2>/dev/null | awk '{print $1}' | grep -iE 'bharat|holobox|hologram|heritage' | grep -vE 'x11vnc|websockify|kiosk-vnc' | head -n1 || true)"
+OLD_PID="$(pgrep -f 'BharatHeritageLive.*server\.js' | head -n1 || pgrep -f '(^|/)node .*server\.js' | head -n1 || true)"
+LIVE_SVC=""
+if [ -n "$OLD_PID" ]; then
+  PID_UNIT="$(ps -o unit= -p "$OLD_PID" 2>/dev/null | tr -d '[:space:]' || true)"
+  case "$PID_UNIT" in
+    *.service)
+      case "$PID_UNIT" in
+        user@*.service) ;;
+        *) LIVE_SVC="$PID_UNIT" ;;
+      esac
+      ;;
+  esac
+fi
+if [ -z "$LIVE_SVC" ]; then
+  LIVE_SVC="$(systemctl list-units --type=service --state=running 2>/dev/null | awk '{print $1}' | grep -iE 'bharat|holobox|hologram|heritage|avatar|teamhd' | grep -vE 'x11vnc|websockify|kiosk-vnc' | head -n1 || true)"
+fi
 if [ -n "$LIVE_SVC" ]; then
   echo "  -> Restarting live service: ${LIVE_SVC}"
-  sudo -n systemctl restart "$LIVE_SVC" 2>/dev/null || true
+  if ! sudo -n systemctl restart "$LIVE_SVC" 2>/dev/null; then
+    sudo systemctl restart "$LIVE_SVC" || echo "  -> WARNING: Could not restart ${LIVE_SVC} automatically; please run: sudo systemctl restart ${LIVE_SVC}"
+  fi
+else
+  USER_SVC="$(systemctl --user list-units --type=service --state=running 2>/dev/null | awk '{print $1}' | grep -iE 'bharat|holobox|hologram|heritage|avatar|teamhd' | grep -vE 'x11vnc|websockify|kiosk-vnc' | head -n1 || true)"
+  if [ -n "$USER_SVC" ]; then
+    echo "  -> Restarting user service: ${USER_SVC}"
+    systemctl --user restart "$USER_SVC" 2>/dev/null || true
+  fi
 fi
 if command -v pm2 >/dev/null 2>&1; then
   pm2 reload all --update-env 2>/dev/null || pm2 restart all 2>/dev/null || true
+  sudo -n -u teamhd pm2 reload all --update-env 2>/dev/null || sudo -n -u teamhd pm2 restart all 2>/dev/null || true
 fi
 
 sleep 2
+NEW_PID="$(pgrep -f 'BharatHeritageLive.*server\.js' | head -n1 || pgrep -f '(^|/)node .*server\.js' | head -n1 || true)"
+EXPECTED_PLUGIN_VER="$(grep -m1 "const PLUGIN_VERSION" "${APP_DIR}/kiosk-monitor-plugin.js" 2>/dev/null | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || echo "stream-v10")"
+if [ -n "$OLD_PID" ] && [ "$OLD_PID" = "$NEW_PID" ]; then
+  echo "  -> WARNING: server.js PID ${OLD_PID} did not restart automatically!"
+  ps -o pid,user,unit,cmd -p "$OLD_PID" 2>/dev/null || true
+  echo "  -> Please reboot the HoloBox (Studio -> Live Feed -> Reboot All, or run: sudo reboot) so server.js loads ${EXPECTED_PLUGIN_VER}."
+fi
+
+# Verify live server loaded the updated plugin & streaming capabilities
+if command -v curl >/dev/null 2>&1 && [ -f "${APP_DIR}/.monitor.env" ]; then
+  MON_TOK="$(grep -m1 '^KIOSK_MONITOR_TOKEN=' "${APP_DIR}/.monitor.env" | cut -d= -f2- | tr -d "\"' \r" || true)"
+  if [ -n "$MON_TOK" ]; then
+    SELF_CHECK="$(curl -sk --max-time 8 -H "Authorization: Bearer ${MON_TOK}" "https://127.0.0.1:8443/management/monitor/capabilities?refresh=1" || true)"
+    if echo "$SELF_CHECK" | grep -q "${EXPECTED_PLUGIN_VER}"; then
+      echo "  -> Verified live streaming plugin (${EXPECTED_PLUGIN_VER}): $(echo "$SELF_CHECK" | head -c 260)"
+    else
+      echo "  -> WARNING: Live server is NOT running ${EXPECTED_PLUGIN_VER} yet (returned: $(echo "$SELF_CHECK" | head -c 220))"
+      echo "  -> Reboot the HoloBox (Studio -> Live Feed -> Reboot All, or run: sudo reboot) to activate the new plugin."
+    fi
+  fi
+fi
 
 # Clear Hologram browser cache and trigger hard reload on :0 (handles teamhd-owned X session)
 HOLO_XAUTH="${XAUTHORITY:-$HOME/.Xauthority}"
@@ -266,6 +396,48 @@ set -euo pipefail
 
 THEME_HOME="$HOME/.bharat-heritage-live-theme"
 mkdir -p "${THEME_HOME}"
+
+# Clean up any stale/orphaned screen-capture ffmpeg processes on Kiosk Pi
+pkill -f 'ffmpeg.*x11grab' 2>/dev/null || true
+
+# Install ffmpeg & libxtst6 on Kiosk Pi (for low-CPU live view + instant direct XTest clicks)
+if ! command -v ffmpeg >/dev/null 2>&1 || ! ldconfig -p 2>/dev/null | grep -q 'libXtst\.so\.6'; then
+  if sudo -n apt-get update -qq 2>/dev/null && sudo -n apt-get install -y -qq ffmpeg libxtst6 2>/dev/null; then
+    echo "  -> Installed ffmpeg and libxtst6 on Kiosk Pi."
+  fi
+fi
+
+# CRITICAL: Remove aggressive -nonap / -wait 5 / -threads from x11vnc-kiosk-screen.service
+# (which pegs Raspberry Pi CPU 24/7 and makes touch/clicks take ~10 seconds!)
+if [ -f "/etc/systemd/system/x11vnc-kiosk-screen.service" ]; then
+  if grep -qE -- '-nonap|-threads|-wait (5|10)\b' "/etc/systemd/system/x11vnc-kiosk-screen.service" || ! grep -q '^Nice=10' "/etc/systemd/system/x11vnc-kiosk-screen.service" || ! grep -q '\-scale 1/2' "/etc/systemd/system/x11vnc-kiosk-screen.service"; then
+    if sudo -n tee /etc/systemd/system/x11vnc-kiosk-screen.service > /dev/null << 'UNIT'
+[Unit]
+Description=Heritage Kiosk Physical Display :0 VNC Capture (Localhost Only)
+After=display-manager.service graphical.target
+Wants=display-manager.service
+
+[Service]
+Type=simple
+User=root
+Restart=always
+RestartSec=3
+Nice=10
+CPUQuota=25%
+ExecStart=/usr/bin/x11vnc -display :0 -auth guess -forever -shared -localhost -rfbport 5900 -scale 1/2 -noxdamage -defer 40 -wait 40 -ncache 0 -nopw -o /var/log/x11vnc-kiosk-screen.log
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical.target
+UNIT
+    then
+      sudo -n systemctl daemon-reload 2>/dev/null || true
+      sudo -n systemctl restart x11vnc-kiosk-screen.service 2>/dev/null || true
+      echo "  -> Fixed x11vnc-kiosk-screen.service (removed -nonap CPU hog, added Nice=10 & CPUQuota=25%)."
+    fi
+  fi
+fi
 
 # Install boot-time cache refresher targeting the REAL Kiosk profile (/home/hhh_kiosk/.config/chromium-kiosk)
 KIOSK_HELPER="${THEME_HOME}/clear-kiosk-cache-on-boot.sh"
@@ -388,5 +560,6 @@ else
 fi
 
 echo ""
-echo "Done! Both Hologram and Kiosk now use the undistorted Studio 3D temple model and translucent glass buttons."
+echo "Done! Both Hologram (heritage_hologram@100.72.240.33) and Kiosk (${KIOSK_SSH_TARGET}) are updated."
+echo "Existing built-in Management Interface: https://hhhhologram.tailc77a60.ts.net:8444/management/avatars"
 echo "Backup saved at: ${BACKUP_DIR}"

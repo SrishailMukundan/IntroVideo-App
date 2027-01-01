@@ -51,6 +51,7 @@ import {
   saveProjectRenderResult,
   startProjectClip,
   updateProjectClipEdits,
+  updateVideoProjectCharacters,
   updateVideoProjectSettings,
 } from '../services/studioService';
 import {
@@ -1287,6 +1288,7 @@ export const ProjectVideoEditor: React.FC<ProjectVideoEditorProps> = ({
     aspectRatio: VideoAspectRatio;
     resolution: VideoResolution;
     targetDurationSec: number;
+    characterIds: string[];
   }) => {
     setErrorBanner('');
     setStatusBanner('');
@@ -1320,6 +1322,7 @@ export const ProjectVideoEditor: React.FC<ProjectVideoEditorProps> = ({
       aspectRatio: VideoAspectRatio;
       resolution: VideoResolution;
       targetDurationSec: number;
+      characterIds: string[];
     }
   ) => {
     setErrorBanner('');
@@ -1331,6 +1334,25 @@ export const ProjectVideoEditor: React.FC<ProjectVideoEditorProps> = ({
       setStatusBanner('Project settings updated.');
     } catch (err: unknown) {
       setErrorBanner(formatStudioErrorMessage(err, 'Could not save project settings.'));
+    } finally {
+      setIsSavingSettings(false);
+    }
+  };
+
+  const handleUpdateProjectCharacters = async (characterIds: string[]) => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setStatusBanner('');
+    setIsSavingSettings(true);
+    try {
+      await updateVideoProjectCharacters({
+        projectId: activeProject.projectId,
+        characterIds,
+      });
+      await onRefresh();
+      setStatusBanner('Project characters updated.');
+    } catch (err: unknown) {
+      setErrorBanner(formatStudioErrorMessage(err, 'Could not update project characters.'));
     } finally {
       setIsSavingSettings(false);
     }
@@ -3269,6 +3291,7 @@ export const ProjectVideoEditor: React.FC<ProjectVideoEditorProps> = ({
       {step === 'projects' && (
         <ProjectsStep
           projects={projects}
+          characters={activeCharacters}
           resolvedProjectFilmUrls={resolvedProjectFilmUrls}
           isAdmin={isAdmin}
           currentUserUid={user.uid}
@@ -3292,6 +3315,9 @@ export const ProjectVideoEditor: React.FC<ProjectVideoEditorProps> = ({
         <ProjectOverviewView
           project={activeProject}
           clips={orderedClips}
+          characters={activeCharacters}
+          isAdmin={isAdmin}
+          isSavingProjectCharacters={isSavingSettings}
           excludedClipIds={activeExcludedClipIds}
           lastRenderedClipIds={lastRenderedOrderByProject[activeProject.projectId] || null}
           resolvedVideoUrls={resolvedVideoUrls}
@@ -3310,6 +3336,7 @@ export const ProjectVideoEditor: React.FC<ProjectVideoEditorProps> = ({
           isReordering={isReorderingClips}
           driveConnected={driveConnected}
           canConnectDrive={isDriveOwner}
+          onUpdateProjectCharacters={handleUpdateProjectCharacters}
           onToggleIncludeClip={handleToggleIncludeClip}
           onSelectClipRevision={handleSelectClipRevision}
           onSelectAllReadyClips={handleSelectAllReadyClips}
@@ -3377,6 +3404,7 @@ export const ProjectVideoEditor: React.FC<ProjectVideoEditorProps> = ({
           sceneTitle={sceneTitle}
           selectedPoseRefs={selectedPoseRefs}
           activeCharacters={activeCharacters}
+          projectCharacterIds={activeProject.characterIds}
           onChangeSceneTitle={(val) => {
             setSceneTitle(val);
             markClipDirty(true);

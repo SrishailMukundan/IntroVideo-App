@@ -21,7 +21,6 @@ import {
   Mic,
   MicOff,
   Minimize2,
-  Monitor,
   MousePointerClick,
   PlugZap,
   Power,
@@ -32,17 +31,16 @@ import {
   VolumeX,
   WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { STUDIO_ID } from '../types';
-import type { BharatDisplayMode } from './BharatHeritageLiveView';
 
 interface LiveFeedViewProps {
   user: User;
   actorName: string;
   isCoreAdmin: boolean;
   isOwner: boolean;
-  onOpenDisplayPreview?: (mode: BharatDisplayMode) => void;
 }
 
 type FeedStatus = 'IDLE' | 'CONNECTING' | 'CONNECTED' | 'ERROR';
@@ -64,11 +62,166 @@ interface ControlLockSnapshot {
   updatedAtMs: number | null;
 }
 
+interface StreamCapabilities {
+  ok: boolean;
+  pluginVersion: string;
+  hologramVideo: boolean;
+  kioskVideo: boolean;
+  kioskDirectInput: boolean;
+  kioskReachable?: boolean;
+}
+
 const DEFAULT_TAILSCALE_HOST = 'hhhhologram.tailc77a60.ts.net:8444';
 const LIVE_FEED_SETTINGS_PATH = `studios/${STUDIO_ID}/settings/live_feed`;
 const CONTROL_LEASE_MS = 45_000;
 const CONTROL_HEARTBEAT_MS = 20_000;
 const AUDIO_SAMPLE_RATE = 24000;
+const EXPECTED_STREAM_PLUGIN_VERSION = '2027-01-01-stream-v13';
+
+const FMP4_MIME_CANDIDATES = [
+  'video/mp4; codecs="avc1.42E01F"',
+  'video/mp4; codecs="avc1.42E01E"',
+  'video/mp4; codecs="avc1.4D401F"',
+  'video/mp4; codecs="avc1.64001F"',
+];
+
+function pickSupportedFmp4Mime(): string {
+  if (typeof window === 'undefined' || typeof MediaSource === 'undefined') return '';
+  for (const mime of FMP4_MIME_CANDIDATES) {
+    try {
+      if (MediaSource.isTypeSupported(mime)) return mime;
+    } catch {
+      // Ignore unsupported probe
+    }
+  }
+  return '';
+}
+
+const KEY_TO_X11_SYM: Record<string, string> = {
+  Enter: 'Return',
+  Backspace: 'BackSpace',
+  Tab: 'Tab',
+  Escape: 'Escape',
+  Delete: 'Delete',
+  Insert: 'Insert',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'Page_Up',
+  PageDown: 'Page_Down',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  ' ': 'space',
+  '-': 'minus',
+  '_': 'underscore',
+  '=': 'equal',
+  '+': 'plus',
+  '.': 'period',
+  ',': 'comma',
+  '/': 'slash',
+  '?': 'question',
+  ':': 'colon',
+  ';': 'semicolon',
+  '@': 'at',
+  '!': 'exclam',
+  '#': 'numbersign',
+  '$': 'dollar',
+  '%': 'percent',
+  '&': 'ampersand',
+  '*': 'asterisk',
+  '(': 'parenleft',
+  ')': 'parenright',
+  '[': 'bracketleft',
+  ']': 'bracketright',
+  '{': 'braceleft',
+  '}': 'braceright',
+  '"': 'quotedbl',
+  "'": 'apostrophe',
+  '\\': 'backslash',
+  '|': 'bar',
+  Shift: 'Shift_L',
+  Control: 'Control_L',
+  Alt: 'Alt_L',
+};
+
+function domKeyToX11KeySym(key: string): string {
+  if (KEY_TO_X11_SYM[key]) return KEY_TO_X11_SYM[key];
+  if (key.length === 1 && /^[a-zA-Z0-9]$/.test(key)) return key;
+  if (/^F([1-9]|1[0-2])$/.test(key)) return key;
+  return '';
+}
+
+function computeNormalizedPointer(
+  clientX: number,
+  clientY: number,
+  el: HTMLElement,
+  mediaWidth: number,
+  mediaHeight: number
+): { nx: number; ny: number } | null {
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  let renderW = rect.width;
+  let renderH = rect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (mediaWidth > 0 && mediaHeight > 0) {
+    const mediaAr = mediaWidth / mediaHeight;
+    const boxAr = rect.width / rect.height;
+    if (boxAr > mediaAr) {
+      renderW = rect.height * mediaAr;
+      offsetX = (rect.width - renderW) / 2;
+    } else {
+      renderH = rect.width / mediaAr;
+      offsetY = (rect.height - renderH) / 2;
+    }
+  }
+
+  const nx = Math.max(0, Math.min(1, (clientX - rect.left - offsetX) / renderW));
+  const ny = Math.max(0, Math.min(1, (clientY - rect.top - offsetY) / renderH));
+  return { nx, ny };
+}
+
+async function fetchStreamCapabilities(
+  host: string,
+  token: string,
+  forceRefresh = false
+): Promise<StreamCapabilities | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 3500);
+  try {
+    const url = buildHttpEndpointUrl(
+      host,
+      `/management/monitor/capabilities${forceRefresh ? '?refresh=1' : ''}`
+    );
+    const headers: Record<string, string> = {};
+    if (token.trim()) {
+      headers.Authorization = `Bearer ${token.trim()}`;
+    }
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers,
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as Partial<StreamCapabilities> | null;
+    if (!data || !data.ok) return null;
+    return {
+      ok: true,
+      pluginVersion: String(data.pluginVersion || ''),
+      hologramVideo: Boolean(data.hologramVideo),
+      kioskVideo: Boolean(data.kioskVideo),
+      kioskDirectInput: Boolean(data.kioskDirectInput),
+      kioskReachable: data.kioskReachable,
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 const MIC_WORKLET_CODE = `
 class HhhMicProcessor extends AudioWorkletProcessor {
@@ -274,6 +427,10 @@ interface ScreenStreamPaneProps {
   feedKey: FeedKey;
   host: string;
   wsUrl: string;
+  videoWsUrl?: string;
+  inputWsUrl?: string;
+  preferVideo?: boolean;
+  useDirectInput?: boolean;
   hasToken: boolean;
   active: boolean;
   controlEnabled: boolean;
@@ -291,6 +448,10 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
   feedKey,
   host,
   wsUrl,
+  videoWsUrl,
+  inputWsUrl,
+  preferVideo = false,
+  useDirectInput = false,
   hasToken,
   active,
   controlEnabled,
@@ -307,25 +468,49 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
   const [hint, setHint] = useState<string>('');
   const [liveAspectRatio, setLiveAspectRatio] = useState<number>(defaultAspectRatio);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [activeTransport, setActiveTransport] = useState<'video' | 'vnc'>('vnc');
+  const [directInputReady, setDirectInputReady] = useState<boolean>(false);
+  const [tapRipple, setTapRipple] = useState<{ x: number; y: number; id: number } | null>(null);
 
   const frameRef = useRef<HTMLDivElement | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const rfbRef = useRef<RFB | null>(null);
+  const videoWsRef = useRef<WebSocket | null>(null);
+  const videoObjectUrlRef = useRef<string | null>(null);
+  const videoChaserTimerRef = useRef<number | null>(null);
+  const videoFallbackTimerRef = useRef<number | null>(null);
+  const inputWsRef = useRef<WebSocket | null>(null);
+  const lastMoveSentRef = useRef<number>(0);
+  const isPointerDownRef = useRef<boolean>(false);
+
   const controlEnabledRef = useRef<boolean>(controlEnabled);
+  const directInputReadyRef = useRef<boolean>(false);
   const otherPaneConnectedRef = useRef<boolean>(otherPaneConnected);
   const onStatusChangeRef = useRef(onStatusChange);
   const onPowerProbeResultRef = useRef(onPowerProbeResult);
   const everConnectedRef = useRef<boolean>(false);
   const manualStopRef = useRef<boolean>(false);
   const unmountedRef = useRef<boolean>(false);
+  const streamSessionIdRef = useRef<number>(0);
+
+  const syncRfbInputMode = useCallback(() => {
+    if (!rfbRef.current) return;
+    // When direct X11/XTest input channel is live, bypass slow VNC pointer pipeline
+    const useVncInput = controlEnabledRef.current && !directInputReadyRef.current;
+    rfbRef.current.viewOnly = !useVncInput;
+    rfbRef.current.showDotCursor = useVncInput;
+  }, []);
 
   useEffect(() => {
     controlEnabledRef.current = controlEnabled;
-    if (rfbRef.current) {
-      rfbRef.current.viewOnly = !controlEnabled;
-      rfbRef.current.showDotCursor = controlEnabled;
-    }
-  }, [controlEnabled]);
+    syncRfbInputMode();
+  }, [controlEnabled, syncRfbInputMode]);
+
+  useEffect(() => {
+    directInputReadyRef.current = directInputReady;
+    syncRfbInputMode();
+  }, [directInputReady, syncRfbInputMode]);
 
   useEffect(() => {
     otherPaneConnectedRef.current = otherPaneConnected;
@@ -354,7 +539,153 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
     return () => window.clearTimeout(t);
   }, [liveAspectRatio, isFullscreen]);
 
-  const teardown = useCallback(() => {
+  useEffect(() => {
+    if (!tapRipple) return;
+    const t = window.setTimeout(() => setTapRipple(null), 350);
+    return () => window.clearTimeout(t);
+  }, [tapRipple]);
+
+  // Dedicated instant (<30ms) direct Kiosk input WebSocket when controlling Kiosk
+  useEffect(() => {
+    if (!active || !controlEnabled || !useDirectInput || !inputWsUrl || feedKey !== 'kiosk') {
+      if (inputWsRef.current) {
+        try {
+          inputWsRef.current.close();
+        } catch {
+          // Ignore
+        }
+        inputWsRef.current = null;
+      }
+      setDirectInputReady(false);
+      return;
+    }
+
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
+
+    const connectInput = () => {
+      if (cancelled) return;
+      try {
+        const ws = new WebSocket(inputWsUrl);
+        inputWsRef.current = ws;
+
+        ws.onopen = () => {
+          if (cancelled || inputWsRef.current !== ws) {
+            ws.close();
+            return;
+          }
+          // Wait for explicit { t: 'ready' } from the remote XTest worker before bypassing VNC input
+        };
+
+        ws.onmessage = (ev) => {
+          if (typeof ev.data !== 'string') return;
+          try {
+            const msg = JSON.parse(ev.data) as { t?: string; width?: number; height?: number };
+            if (msg.t === 'ready') {
+              setDirectInputReady(true);
+              if (msg.width && msg.height) {
+                const ar = msg.width / msg.height;
+                if (Number.isFinite(ar) && ar > 0.25 && ar < 4) {
+                  setLiveAspectRatio(ar);
+                }
+              }
+            } else if (msg.t === 'unavailable') {
+              setDirectInputReady(false);
+            }
+          } catch {
+            // Ignore malformed status frame
+          }
+        };
+
+        ws.onclose = () => {
+          if (inputWsRef.current === ws) {
+            inputWsRef.current = null;
+          }
+          if (!cancelled) {
+            setDirectInputReady(false);
+            reconnectTimer = window.setTimeout(connectInput, 1500);
+          }
+        };
+
+        ws.onerror = () => {
+          // Triggers onclose
+        };
+      } catch {
+        setDirectInputReady(false);
+      }
+    };
+
+    connectInput();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      if (inputWsRef.current) {
+        try {
+          inputWsRef.current.close();
+        } catch {
+          // Ignore
+        }
+        inputWsRef.current = null;
+      }
+      setDirectInputReady(false);
+    };
+  }, [active, controlEnabled, feedKey, inputWsUrl, useDirectInput, reconnectEpoch]);
+
+  const sendDirectInput = useCallback((payload: Record<string, unknown>) => {
+    const ws = inputWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const teardownVideo = useCallback(() => {
+    if (videoChaserTimerRef.current !== null) {
+      window.clearInterval(videoChaserTimerRef.current);
+      videoChaserTimerRef.current = null;
+    }
+    if (videoFallbackTimerRef.current !== null) {
+      window.clearTimeout(videoFallbackTimerRef.current);
+      videoFallbackTimerRef.current = null;
+    }
+    if (videoWsRef.current) {
+      try {
+        videoWsRef.current.onopen = null;
+        videoWsRef.current.onmessage = null;
+        videoWsRef.current.onerror = null;
+        videoWsRef.current.onclose = null;
+        videoWsRef.current.close();
+      } catch {
+        // Ignore
+      }
+      videoWsRef.current = null;
+    }
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+        videoRef.current.removeAttribute('src');
+        videoRef.current.load();
+      } catch {
+        // Ignore
+      }
+    }
+    if (videoObjectUrlRef.current) {
+      try {
+        URL.revokeObjectURL(videoObjectUrlRef.current);
+      } catch {
+        // Ignore
+      }
+      videoObjectUrlRef.current = null;
+    }
+  }, []);
+
+  const teardownVnc = useCallback(() => {
     if (rfbRef.current) {
       try {
         rfbRef.current.disconnect();
@@ -368,6 +699,11 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
     }
   }, []);
 
+  const teardown = useCallback(() => {
+    teardownVideo();
+    teardownVnc();
+  }, [teardownVideo, teardownVnc]);
+
   const syncCanvasAspect = useCallback(() => {
     const canvas = canvasHostRef.current?.querySelector('canvas');
     if (canvas && canvas.width > 0 && canvas.height > 0) {
@@ -378,8 +714,276 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
     }
   }, []);
 
+  const startVncStream = useCallback(
+    (sessionId: number) => {
+      if (unmountedRef.current || streamSessionIdRef.current !== sessionId || !canvasHostRef.current) {
+        return;
+      }
+      teardownVideo();
+      teardownVnc();
+      setActiveTransport('vnc');
+
+      try {
+        const rfb = new RFB(canvasHostRef.current, wsUrl, { shared: true });
+        rfb.scaleViewport = true;
+        rfb.resizeSession = false;
+        rfb.clipViewport = false;
+        const useVncInput = controlEnabledRef.current && !directInputReadyRef.current;
+        rfb.viewOnly = !useVncInput;
+        rfb.showDotCursor = useVncInput;
+        rfb.background = '#050403';
+        // Level 0 avoids heavy ARM zlib CPU stalls for much snappier frame delivery
+        rfb.qualityLevel = feedKey === 'hologram' ? 3 : 5;
+        rfb.compressionLevel = 0;
+
+        rfb.addEventListener('connect', () => {
+          if (unmountedRef.current || streamSessionIdRef.current !== sessionId) return;
+          everConnectedRef.current = true;
+          setErrorTitle('');
+          setHint('');
+          setStatus('CONNECTED');
+          window.setTimeout(syncCanvasAspect, 150);
+          window.setTimeout(syncCanvasAspect, 700);
+          window.setTimeout(() => window.dispatchEvent(new Event('resize')), 800);
+        });
+
+        rfb.addEventListener('desktopname', () => {
+          if (!unmountedRef.current && streamSessionIdRef.current === sessionId) {
+            window.setTimeout(syncCanvasAspect, 100);
+          }
+        });
+
+        rfb.addEventListener('disconnect', () => {
+          if (unmountedRef.current || streamSessionIdRef.current !== sessionId) return;
+          rfbRef.current = null;
+          if (manualStopRef.current) {
+            setStatus('IDLE');
+            setErrorTitle('');
+            setHint('');
+            return;
+          }
+          setStatus('ERROR');
+          if (feedKey === 'kiosk' && otherPaneConnectedRef.current) {
+            setErrorTitle('Kiosk Offline');
+            setHint('HoloBox is on, but the Kiosk display is not responding. Click to retry.');
+            return;
+          }
+          setErrorTitle(everConnectedRef.current ? 'Disconnected' : 'Checking HoloBox...');
+          setHint(
+            everConnectedRef.current
+              ? 'Checking if the HoloBox is still powered on...'
+              : 'Checking if the HoloBox is powered on...'
+          );
+          void probeHoloBoxPower(host, hasToken).then((result) => {
+            if (unmountedRef.current || manualStopRef.current || streamSessionIdRef.current !== sessionId) {
+              return;
+            }
+            onPowerProbeResultRef.current(result);
+            if (result.powerState === 'online' && everConnectedRef.current) {
+              setErrorTitle('Disconnected');
+              setHint('HoloBox is on, but the stream dropped. Click to reconnect.');
+            } else {
+              setErrorTitle(result.title);
+              setHint(result.hint);
+            }
+          });
+        });
+
+        rfbRef.current = rfb;
+      } catch {
+        setStatus('ERROR');
+        setErrorTitle('Stream Error');
+        setHint('Unable to start stream');
+      }
+    },
+    [feedKey, hasToken, host, syncCanvasAspect, teardownVideo, teardownVnc, wsUrl]
+  );
+
+  const startVideoStream = useCallback(
+    (sessionId: number, url: string, mime: string) => {
+      if (unmountedRef.current || streamSessionIdRef.current !== sessionId) return;
+      teardownVnc();
+      teardownVideo();
+      setActiveTransport('video');
+
+      const videoEl = videoRef.current;
+      if (!videoEl) {
+        startVncStream(sessionId);
+        return;
+      }
+
+      const mediaSource = new MediaSource();
+      const objUrl = URL.createObjectURL(mediaSource);
+      videoObjectUrlRef.current = objUrl;
+      videoEl.src = objUrl;
+      videoEl.muted = true;
+      videoEl.playsInline = true;
+
+      let sourceBuffer: SourceBuffer | null = null;
+      const chunkQueue: ArrayBuffer[] = [];
+      let receivedFirstFrame = false;
+      let fellBack = false;
+
+      const fallbackToVnc = () => {
+        if (fellBack || unmountedRef.current || manualStopRef.current || streamSessionIdRef.current !== sessionId) {
+          return;
+        }
+        fellBack = true;
+        teardownVideo();
+        startVncStream(sessionId);
+      };
+
+      const chaseLiveEdge = () => {
+        if (!videoEl || !videoEl.buffered || videoEl.buffered.length === 0) return;
+        const end = videoEl.buffered.end(videoEl.buffered.length - 1);
+        const lag = end - videoEl.currentTime;
+        if (lag > 0.30) {
+          try {
+            videoEl.currentTime = Math.max(0, end - 0.05);
+            videoEl.playbackRate = 1.0;
+          } catch {
+            // Ignore seek race
+          }
+        } else if (lag > 0.14) {
+          videoEl.playbackRate = 1.08;
+        } else if (lag <= 0.08 && videoEl.playbackRate !== 1.0) {
+          videoEl.playbackRate = 1.0;
+        }
+      };
+
+      const flushQueue = () => {
+        if (!sourceBuffer || sourceBuffer.updating || mediaSource.readyState !== 'open') return;
+        // Trim older buffer so memory never grows over long sessions
+        if (videoEl.currentTime > 6 && videoEl.buffered.length > 0) {
+          const start = videoEl.buffered.start(0);
+          const trimTo = videoEl.currentTime - 2.5;
+          if (trimTo - start > 2) {
+            try {
+              sourceBuffer.remove(start, trimTo);
+              return;
+            } catch {
+              // Ignore trim errors
+            }
+          }
+        }
+        if (chunkQueue.length === 0) return;
+        // If queue grows large due to tab backgrounding, keep only recent chunks
+        if (chunkQueue.length > 60) {
+          chunkQueue.splice(0, chunkQueue.length - 10);
+        }
+        const next = chunkQueue.shift();
+        if (!next) return;
+        try {
+          sourceBuffer.appendBuffer(next);
+        } catch {
+          fallbackToVnc();
+        }
+      };
+
+      const onVideoReady = () => {
+        if (unmountedRef.current || streamSessionIdRef.current !== sessionId) return;
+        if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+          const measured = videoEl.videoWidth / videoEl.videoHeight;
+          if (Number.isFinite(measured) && measured > 0.25 && measured < 4) {
+            setLiveAspectRatio(measured);
+          }
+        }
+        if (!receivedFirstFrame) {
+          receivedFirstFrame = true;
+          everConnectedRef.current = true;
+          if (videoFallbackTimerRef.current !== null) {
+            window.clearTimeout(videoFallbackTimerRef.current);
+            videoFallbackTimerRef.current = null;
+          }
+          setErrorTitle('');
+          setHint('');
+          setStatus('CONNECTED');
+        }
+        void videoEl.play().catch(() => {
+          // Muted autoplay should succeed; ignore transient abort
+        });
+      };
+
+      videoEl.onloadedmetadata = onVideoReady;
+      videoEl.onresize = onVideoReady;
+      videoEl.oncanplay = onVideoReady;
+
+      // If no video frame arrives within 5s, automatically fall back to tuned VNC
+      videoFallbackTimerRef.current = window.setTimeout(() => {
+        if (!receivedFirstFrame) {
+          fallbackToVnc();
+        }
+      }, 5000);
+
+      videoChaserTimerRef.current = window.setInterval(chaseLiveEdge, 200);
+
+      mediaSource.addEventListener('sourceopen', () => {
+        if (unmountedRef.current || streamSessionIdRef.current !== sessionId || fellBack) return;
+        try {
+          sourceBuffer = mediaSource.addSourceBuffer(mime);
+          sourceBuffer.mode = 'segments';
+          sourceBuffer.addEventListener('updateend', () => {
+            chaseLiveEdge();
+            flushQueue();
+          });
+        } catch {
+          fallbackToVnc();
+          return;
+        }
+
+        try {
+          const ws = new WebSocket(url);
+          ws.binaryType = 'arraybuffer';
+          videoWsRef.current = ws;
+
+          ws.onmessage = (ev) => {
+            if (unmountedRef.current || streamSessionIdRef.current !== sessionId || fellBack) return;
+            if (typeof ev.data === 'string') {
+              try {
+                const msg = JSON.parse(ev.data) as { t?: string };
+                if (msg.t === 'error') {
+                  fallbackToVnc();
+                }
+              } catch {
+                // Ignore
+              }
+              return;
+            }
+            if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 0) {
+              chunkQueue.push(ev.data);
+              flushQueue();
+            }
+          };
+
+          ws.onerror = () => {
+            if (!receivedFirstFrame) {
+              fallbackToVnc();
+            }
+          };
+
+          ws.onclose = () => {
+            if (unmountedRef.current || manualStopRef.current || streamSessionIdRef.current !== sessionId || fellBack) {
+              return;
+            }
+            if (!receivedFirstFrame) {
+              fallbackToVnc();
+              return;
+            }
+            setStatus('ERROR');
+            setErrorTitle('Disconnected');
+            setHint('Stream dropped. Click to reconnect.');
+          };
+        } catch {
+          fallbackToVnc();
+        }
+      });
+    },
+    [startVncStream, teardownVideo, teardownVnc]
+  );
+
   const startStream = useCallback(() => {
-    if (unmountedRef.current || !canvasHostRef.current) return;
+    if (unmountedRef.current) return;
+    const sessionId = ++streamSessionIdRef.current;
     manualStopRef.current = false;
     everConnectedRef.current = false;
     teardown();
@@ -387,82 +991,20 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
     setHint('');
     setStatus('CONNECTING');
 
-    try {
-      const rfb = new RFB(canvasHostRef.current, wsUrl, { shared: true });
-      rfb.scaleViewport = true;
-      rfb.resizeSession = false;
-      rfb.clipViewport = false;
-      rfb.viewOnly = !controlEnabledRef.current;
-      rfb.showDotCursor = controlEnabledRef.current;
-      rfb.background = '#050403';
-      // Hologram plays full-motion video. Tune for lower latency & bandwidth; keep Kiosk text sharp
-      rfb.qualityLevel = feedKey === 'hologram' ? 4 : 6;
-      rfb.compressionLevel = feedKey === 'hologram' ? 5 : 2;
-
-      rfb.addEventListener('connect', () => {
-        if (unmountedRef.current) return;
-        everConnectedRef.current = true;
-        setErrorTitle('');
-        setHint('');
-        setStatus('CONNECTED');
-        window.setTimeout(syncCanvasAspect, 150);
-        window.setTimeout(syncCanvasAspect, 700);
-        window.setTimeout(() => window.dispatchEvent(new Event('resize')), 800);
-      });
-
-      rfb.addEventListener('desktopname', () => {
-        if (!unmountedRef.current) {
-          window.setTimeout(syncCanvasAspect, 100);
-        }
-      });
-
-      rfb.addEventListener('disconnect', () => {
-        if (unmountedRef.current) return;
-        rfbRef.current = null;
-        if (manualStopRef.current) {
-          setStatus('IDLE');
-          setErrorTitle('');
-          setHint('');
-          return;
-        }
-        setStatus('ERROR');
-        if (feedKey === 'kiosk' && otherPaneConnectedRef.current) {
-          setErrorTitle('Kiosk Offline');
-          setHint('HoloBox is on, but the Kiosk display is not responding. Click to retry.');
-          return;
-        }
-        setErrorTitle(everConnectedRef.current ? 'Disconnected' : 'Checking HoloBox...');
-        setHint(
-          everConnectedRef.current
-            ? 'Checking if the HoloBox is still powered on...'
-            : 'Checking if the HoloBox is powered on...'
-        );
-        void probeHoloBoxPower(host, hasToken).then((result) => {
-          if (unmountedRef.current || manualStopRef.current) return;
-          onPowerProbeResultRef.current(result);
-          if (result.powerState === 'online' && everConnectedRef.current) {
-            setErrorTitle('Disconnected');
-            setHint('HoloBox is on, but the stream dropped. Click to reconnect.');
-          } else {
-            setErrorTitle(result.title);
-            setHint(result.hint);
-          }
-        });
-      });
-
-      rfbRef.current = rfb;
-    } catch {
-      setStatus('ERROR');
-      setErrorTitle('Stream Error');
-      setHint('Unable to start stream');
+    const mime = preferVideo && videoWsUrl ? pickSupportedFmp4Mime() : '';
+    if (preferVideo && videoWsUrl && mime) {
+      startVideoStream(sessionId, videoWsUrl, mime);
+    } else {
+      startVncStream(sessionId);
     }
-  }, [feedKey, hasToken, host, syncCanvasAspect, teardown, wsUrl]);
+  }, [preferVideo, startVideoStream, startVncStream, teardown, videoWsUrl]);
 
   useEffect(() => {
     unmountedRef.current = false;
     if (active) {
       startStream();
     } else {
+      streamSessionIdRef.current += 1;
       manualStopRef.current = true;
       teardown();
       setStatus('IDLE');
@@ -471,6 +1013,7 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
     }
     return () => {
       unmountedRef.current = true;
+      streamSessionIdRef.current += 1;
       manualStopRef.current = true;
       teardown();
     };
@@ -498,6 +1041,87 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
     }
   };
 
+  const showDirectInputOverlay =
+    feedKey === 'kiosk' &&
+    status === 'CONNECTED' &&
+    controlEnabled &&
+    directInputReady;
+
+  const getPointerCoords = (e: React.PointerEvent<HTMLDivElement> | React.WheelEvent<HTMLDivElement>) => {
+    const videoEl = videoRef.current;
+    const canvasEl = canvasHostRef.current?.querySelector('canvas');
+    const mediaW =
+      activeTransport === 'video'
+        ? videoEl?.videoWidth || 0
+        : canvasEl?.width || 0;
+    const mediaH =
+      activeTransport === 'video'
+        ? videoEl?.videoHeight || 0
+        : canvasEl?.height || 0;
+    return computeNormalizedPointer(e.clientX, e.clientY, e.currentTarget, mediaW, mediaH);
+  };
+
+  const handleDirectPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!showDirectInputOverlay) return;
+    e.preventDefault();
+    e.currentTarget.focus();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture error
+    }
+    isPointerDownRef.current = true;
+    const coords = getPointerCoords(e);
+    if (!coords) return;
+    const btn = e.button === 2 ? 3 : e.button === 1 ? 2 : 1;
+    sendDirectInput({ t: 'down', nx: coords.nx, ny: coords.ny, b: btn });
+    const rect = e.currentTarget.getBoundingClientRect();
+    setTapRipple({ x: e.clientX - rect.left, y: e.clientY - rect.top, id: Date.now() });
+  };
+
+  const handleDirectPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!showDirectInputOverlay || !isPointerDownRef.current) return;
+    const now = performance.now();
+    if (now - lastMoveSentRef.current < 24) return;
+    lastMoveSentRef.current = now;
+    const coords = getPointerCoords(e);
+    if (!coords) return;
+    sendDirectInput({ t: 'move', nx: coords.nx, ny: coords.ny });
+  };
+
+  const handleDirectPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!showDirectInputOverlay) return;
+    e.preventDefault();
+    isPointerDownRef.current = false;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    const coords = getPointerCoords(e);
+    if (!coords) return;
+    const btn = e.button === 2 ? 3 : e.button === 1 ? 2 : 1;
+    sendDirectInput({ t: 'up', nx: coords.nx, ny: coords.ny, b: btn });
+  };
+
+  const handleDirectWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!showDirectInputOverlay) return;
+    e.preventDefault();
+    const coords = getPointerCoords(e);
+    if (!coords) return;
+    sendDirectInput({ t: 'wheel', nx: coords.nx, ny: coords.ny, dir: e.deltaY >= 0 ? 1 : -1 });
+  };
+
+  const handleDirectKey = (e: React.KeyboardEvent<HTMLDivElement>, down: boolean) => {
+    if (!showDirectInputOverlay) return;
+    const sym = domKeyToX11KeySym(e.key);
+    if (!sym) return;
+    e.preventDefault();
+    sendDirectInput({ t: 'key', sym, down });
+  };
+
   const dotClass =
     status === 'CONNECTED'
       ? 'bg-emerald-400'
@@ -523,18 +1147,55 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
           isFullscreen ? 'rounded-none border-0' : ''
         }`}
       >
-        {/* Live noVNC Canvas Host */}
+        {/* Low-Latency H.264 Hardware-Decoded Video Player */}
+        <video
+          ref={videoRef}
+          muted
+          autoPlay
+          playsInline
+          className={`w-full h-full object-contain bg-[#050403] select-none pointer-events-none ${
+            activeTransport === 'video' ? 'block' : 'hidden'
+          }`}
+        />
+
+        {/* Fallback noVNC Canvas Host */}
         <div
           ref={canvasHostRef}
           onPointerDown={() => {
-            if (status === 'CONNECTED' && controlEnabled && rfbRef.current) {
+            if (status === 'CONNECTED' && controlEnabled && !directInputReady && rfbRef.current) {
               rfbRef.current.focus();
             }
           }}
-          className={`w-full h-full flex items-center justify-center ${
-            status === 'CONNECTED' && controlEnabled ? 'cursor-crosshair' : ''
-          }`}
+          className={`w-full h-full items-center justify-center ${
+            activeTransport === 'vnc' ? 'flex' : 'hidden'
+          } ${status === 'CONNECTED' && controlEnabled ? 'cursor-crosshair' : ''}`}
         />
+
+        {/* Instant Direct X11/XTest Interactive Control Overlay (bypasses VNC latency) */}
+        {showDirectInputOverlay && (
+          <div
+            tabIndex={0}
+            role="application"
+            aria-label="Interactive Kiosk screen control"
+            onPointerDown={handleDirectPointerDown}
+            onPointerMove={handleDirectPointerMove}
+            onPointerUp={handleDirectPointerUp}
+            onPointerCancel={handleDirectPointerUp}
+            onWheel={handleDirectWheel}
+            onContextMenu={(e) => e.preventDefault()}
+            onKeyDown={(e) => handleDirectKey(e, true)}
+            onKeyUp={(e) => handleDirectKey(e, false)}
+            className="absolute inset-0 z-10 cursor-crosshair outline-none touch-none select-none"
+          >
+            {tapRipple && (
+              <span
+                key={tapRipple.id}
+                style={{ left: tapRipple.x - 14, top: tapRipple.y - 14 }}
+                className="pointer-events-none absolute w-7 h-7 rounded-full border-2 border-amber-300/80 bg-amber-300/20 animate-ping"
+              />
+            )}
+          </div>
+        )}
 
         {/* Minimal idle / connecting / error overlay */}
         {status !== 'CONNECTED' && (() => {
@@ -567,7 +1228,7 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
                 }
               }}
               aria-label={`Connect ${label} live feed`}
-              className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-5 text-center bg-[#090203]/92 cursor-pointer transition-colors hover:bg-[#0b0304]/85"
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 px-5 text-center bg-[#090203]/92 cursor-pointer transition-colors hover:bg-[#0b0304]/85"
             >
               <span className="inline-flex items-center gap-2 text-xs font-medium text-stone-200">
                 {isPoweredOffState ? (
@@ -587,7 +1248,7 @@ const ScreenStreamPane: React.FC<ScreenStreamPaneProps> = ({
         })()}
 
         {/* Quiet hover-only action icons */}
-        <div className="absolute top-3 right-3 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+        <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
           {active && (
             <button
               type="button"
@@ -629,21 +1290,12 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
   actorName,
   isCoreAdmin,
   isOwner,
-  onOpenDisplayPreview,
 }) => {
   const [host, setHost] = useState<string>(DEFAULT_TAILSCALE_HOST);
   const [monitorToken, setMonitorToken] = useState<string>('');
   const [kioskRatioPref, setKioskRatioPref] = useState<KioskRatioPref>('16:9');
   const [configLoaded, setConfigLoaded] = useState<boolean>(false);
   const [hasSavedInCloud, setHasSavedInCloud] = useState<boolean>(false);
-  const [startupUiModalOpen, setStartupUiModalOpen] = useState<boolean>(false);
-  const [downloadingKit, setDownloadingKit] = useState<boolean>(false);
-  const [copiedInstallCmd, setCopiedInstallCmd] = useState<boolean>(false);
-  const [copiedScpCmd, setCopiedScpCmd] = useState<boolean>(false);
-  const [copiedExtractCmd, setCopiedExtractCmd] = useState<boolean>(false);
-  const [installToken, setInstallToken] = useState<string | null>(null);
-  const [installTokenLoading, setInstallTokenLoading] = useState<boolean>(false);
-  const [installTokenError, setInstallTokenError] = useState<string>('');
 
   // Only connect when explicitly requested by user
   const [isFeedActive, setIsFeedActive] = useState<boolean>(false);
@@ -702,6 +1354,30 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
   const [statusBanner, setStatusBanner] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null
   );
+
+  // Fast low-latency stream capabilities (probed automatically from HoloBox)
+  const [streamCaps, setStreamCaps] = useState<StreamCapabilities | null>(null);
+  const [capsChecked, setCapsChecked] = useState<boolean>(false);
+  const [upgradeDismissed, setUpgradeDismissed] = useState<boolean>(false);
+  const [downloadingUpgrade, setDownloadingUpgrade] = useState<boolean>(false);
+  const [copiedUpgradeCmd, setCopiedUpgradeCmd] = useState<boolean>(false);
+
+  const refreshStreamCapabilities = useCallback(
+    async (forceRefresh = false) => {
+      if (!host) return null;
+      const caps = await fetchStreamCapabilities(host, monitorToken, forceRefresh);
+      setStreamCaps(caps);
+      setCapsChecked(true);
+      return caps;
+    },
+    [host, monitorToken]
+  );
+
+  useEffect(() => {
+    if (!configLoaded || !isCoreAdmin) return;
+    if (powerState !== 'online' && !isFeedActive) return;
+    void refreshStreamCapabilities(false);
+  }, [configLoaded, isCoreAdmin, isFeedActive, powerState, reconnectEpoch, refreshStreamCapabilities]);
 
   // Live-sync saved Live Feed config from Firestore so monitorToken is always present for Owner & Core Admins
   useEffect(() => {
@@ -1537,6 +2213,63 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
     typeof window !== 'undefined' ? window.location.origin : 'https://hinduheritagehall.com';
   const hologramWsUrl = buildStreamWsUrl(host, '/management/monitor/hologram', monitorToken);
   const kioskWsUrl = buildStreamWsUrl(host, '/management/monitor/kiosk', monitorToken);
+  const hologramVideoWsUrl = buildStreamWsUrl(host, '/management/monitor/hologram-video', monitorToken);
+  const kioskVideoWsUrl = buildStreamWsUrl(host, '/management/monitor/kiosk-video', monitorToken);
+  const kioskInputWsUrl = buildStreamWsUrl(host, '/management/monitor/kiosk-input', monitorToken);
+
+  const onePasteStreamUpgradeCmd = [
+    'set "BUNDLE="',
+    'for /f "delims=" %F in (\'dir /b /o-d "C:\\Users\\srish\\Downloads\\bharat-heritage-live-temple-ui*.tar.gz"\') do @if not defined BUNDLE set "BUNDLE=%F"',
+    'echo Uploading %BUNDLE%',
+    `scp "C:\\Users\\srish\\Downloads\\%BUNDLE%" heritage_hologram@100.72.240.33:~/bharat-heritage-live-temple-ui-latest.tar.gz && ssh -t heritage_hologram@100.72.240.33 "rm -rf ~/bharat-heritage-live-temple-ui && tar -xzf ~/bharat-heritage-live-temple-ui-latest.tar.gz && cd ~/bharat-heritage-live-temple-ui && ADD_ORIGIN='${currentOrigin}' bash install-temple-ui.sh"`,
+  ].join('\n');
+
+  const handleDownloadStreamBundle = async () => {
+    if (downloadingUpgrade) return;
+    setDownloadingUpgrade(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch(`/api/bharat-heritage-live/theme-bundle.tar.gz?t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) {
+        throw new Error(`Bundle download failed (HTTP ${res.status}).`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `bharat-heritage-live-temple-ui-${stamp}.tar.gz`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (err) {
+      setStatusBanner({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Unable to download HoloBox update bundle.',
+      });
+    } finally {
+      setDownloadingUpgrade(false);
+    }
+  };
+
+  const handleCopyStreamUpgradeCmd = async () => {
+    try {
+      await navigator.clipboard.writeText(onePasteStreamUpgradeCmd);
+      setCopiedUpgradeCmd(true);
+      window.setTimeout(() => setCopiedUpgradeCmd(false), 2000);
+    } catch {
+      // Ignore clipboard denial
+    }
+  };
+
+  const needsHoloBoxStreamUpgrade =
+    capsChecked &&
+    powerState === 'online' &&
+    (!streamCaps || streamCaps.pluginVersion !== EXPECTED_STREAM_PLUGIN_VERSION);
 
   const kioskDefaultAspect =
     kioskRatioPref === '9:16' ? 9 / 16 : kioskRatioPref === '16:10' ? 16 / 10 : 16 / 9;
@@ -1702,127 +2435,6 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
       window.setTimeout(() => setCopiedOrigin(false), 2000);
     } catch {
       // Ignore clipboard denial
-    }
-  };
-
-  const isPreviewHost =
-    typeof window !== 'undefined' &&
-    (/ais-(?:dev|pre)-.*\.run\.app$/i.test(window.location.hostname) ||
-      /^(?:localhost|127\.0\.0\.1)$/i.test(window.location.hostname));
-
-  const extractInstallCommand =
-    'tar -xzf bharat-heritage-live-temple-ui.tar.gz && cd bharat-heritage-live-temple-ui && bash install-temple-ui.sh';
-
-  const scpUploadCommand =
-    'scp ~/Downloads/bharat-heritage-live-temple-ui.tar.gz heritage_hologram@teamhd:~/';
-
-  const oneLineCurlInstallCommand = installToken
-    ? `curl -fsSL "${currentOrigin}/api/bharat-heritage-live/theme-bundle.tar.gz?token=${installToken}" -o bharat-heritage-live-temple-ui.tar.gz && ${extractInstallCommand}`
-    : '';
-
-  const issueStartupInstallToken = useCallback(async () => {
-    setInstallTokenLoading(true);
-    setInstallTokenError('');
-    try {
-      const idToken = await user.getIdToken();
-      const res = await fetch('/api/bharat-heritage-live/install-token', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        token?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.token) {
-        throw new Error(data.error || `Could not create install link (HTTP ${res.status}).`);
-      }
-      setInstallToken(data.token);
-    } catch (err) {
-      setInstallToken(null);
-      setInstallTokenError(
-        err instanceof Error ? err.message : 'Unable to create one-time install link.'
-      );
-    } finally {
-      setInstallTokenLoading(false);
-    }
-  }, [user]);
-
-  useEffect(() => {
-    if (startupUiModalOpen && isCoreAdmin) {
-      void issueStartupInstallToken();
-    } else {
-      setInstallToken(null);
-      setInstallTokenError('');
-    }
-  }, [startupUiModalOpen, isCoreAdmin, issueStartupInstallToken]);
-
-  const handleCopyCurlCommand = async () => {
-    if (!oneLineCurlInstallCommand) return;
-    try {
-      await navigator.clipboard.writeText(oneLineCurlInstallCommand);
-      setCopiedInstallCmd(true);
-      window.setTimeout(() => setCopiedInstallCmd(false), 2000);
-    } catch {
-      // Ignore clipboard denial
-    }
-  };
-
-  const handleCopyScpCommand = async () => {
-    try {
-      await navigator.clipboard.writeText(scpUploadCommand);
-      setCopiedScpCmd(true);
-      window.setTimeout(() => setCopiedScpCmd(false), 2000);
-    } catch {
-      // Ignore clipboard denial
-    }
-  };
-
-  const handleCopyExtractCommand = async () => {
-    try {
-      await navigator.clipboard.writeText(extractInstallCommand);
-      setCopiedExtractCmd(true);
-      window.setTimeout(() => setCopiedExtractCmd(false), 2000);
-    } catch {
-      // Ignore clipboard denial
-    }
-  };
-
-  const handleDownloadStartupKit = async () => {
-    if (downloadingKit) return;
-    setDownloadingKit(true);
-    setStatusBanner(null);
-    try {
-      const idToken = await user.getIdToken();
-      const res = await fetch('/api/bharat-heritage-live/theme-bundle.tar.gz', {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      if (!res.ok) {
-        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errPayload.error || `Download failed (HTTP ${res.status}).`);
-      }
-      const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = 'bharat-heritage-live-temple-ui.tar.gz';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
-      setStatusBanner({
-        kind: 'ok',
-        text: 'Downloaded bharat-heritage-live-temple-ui.tar.gz. Extract and run install-temple-ui.sh on teamhd.',
-      });
-    } catch (err) {
-      setStatusBanner({
-        kind: 'err',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Unable to download the Bharat Heritage Live startup UI package.',
-      });
-    } finally {
-      setDownloadingKit(false);
     }
   };
 
@@ -2015,15 +2627,6 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setStartupUiModalOpen(true)}
-            title="Preview & deploy the Studio evening 3D temple UI to Kiosk and Hologram startup"
-            className="px-3.5 py-2 text-xs font-medium liquid-btn-dark text-stone-200 hover:text-amber-200 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Monitor className="w-3.5 h-3.5" />
-            <span>Startup UI</span>
-          </button>
 
           <button
             type="button"
@@ -2109,6 +2712,71 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
         </div>
       )}
 
+      {/* One-click HoloBox fast-streaming update prompt (disappears automatically once installed) */}
+      {needsHoloBoxStreamUpgrade && !upgradeDismissed && (
+        <div className="max-w-3xl w-full px-4 py-3 text-xs liquid-banner-warn flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <Zap className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+            <div className="leading-relaxed">
+              <span className="font-semibold text-amber-100">Install Fast Live Feed Update on HoloBox: </span>
+              <span className="text-amber-100/85">
+                Download the bundle and paste the command in Windows Command Prompt to enable smooth 30fps Hologram video and instant Kiosk clicks.
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={downloadingUpgrade}
+              onClick={() => void handleDownloadStreamBundle()}
+              className="px-3 py-1.5 text-xs font-medium liquid-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {downloadingUpgrade ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>1. Download Bundle</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyStreamUpgradeCmd()}
+              className="px-3 py-1.5 text-xs font-medium liquid-btn-dark text-amber-100 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedUpgradeCmd ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-amber-300" />
+              )}
+              <span>{copiedUpgradeCmd ? 'Copied CMD' : '2. Copy Command'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void refreshStreamCapabilities(true).then((caps) => {
+                  if (caps && caps.pluginVersion === EXPECTED_STREAM_PLUGIN_VERSION && isFeedActive) {
+                    setReconnectEpoch((n) => n + 1);
+                  }
+                });
+              }}
+              className="px-2.5 py-1.5 text-xs font-medium liquid-btn-dark text-stone-200 inline-flex items-center gap-1 cursor-pointer"
+              title="Re-check HoloBox after running the command"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Verify</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setUpgradeDismissed(true)}
+              aria-label="Dismiss"
+              className="text-amber-200/80 hover:text-white cursor-pointer p-1"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Dual Live Feed Canvas: Big Hologram (left) + Compact Controllable Kiosk (right) */}
       <div className="w-full flex flex-col lg:flex-row items-center justify-center gap-6 lg:gap-8 px-2 my-auto">
         <ScreenStreamPane
@@ -2116,6 +2784,8 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
           feedKey="hologram"
           host={host}
           wsUrl={hologramWsUrl}
+          videoWsUrl={hologramVideoWsUrl}
+          preferVideo={Boolean(streamCaps?.hologramVideo)}
           hasToken={Boolean(monitorToken.trim())}
           active={isFeedActive}
           controlEnabled={false}
@@ -2142,6 +2812,10 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
           feedKey="kiosk"
           host={host}
           wsUrl={kioskWsUrl}
+          videoWsUrl={kioskVideoWsUrl}
+          inputWsUrl={kioskInputWsUrl}
+          preferVideo={Boolean(streamCaps?.kioskVideo)}
+          useDirectInput={Boolean(streamCaps?.kioskDirectInput)}
           hasToken={Boolean(monitorToken.trim())}
           active={isFeedActive}
           controlEnabled={effectiveControlEnabled}
@@ -2330,197 +3004,6 @@ export const LiveFeedView: React.FC<LiveFeedViewProps> = ({
         </div>
       )}
 
-      {/* Bharat Heritage Live Startup UI Preview & Hardware Sync Modal */}
-      {startupUiModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setStartupUiModalOpen(false)}
-        >
-          <div
-            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto liquid-glass p-6 space-y-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg text-stone-100">
-                Bharat Heritage Live · Startup UI &amp; 3D Temple
-              </h3>
-              <button
-                type="button"
-                onClick={() => setStartupUiModalOpen(false)}
-                aria-label="Close"
-                className="w-8 h-8 rounded-full hover:bg-white/10 text-stone-400 hover:text-stone-100 flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-stone-300 leading-relaxed">
-              Both the Kiosk and Hologram startup screens share this Studio&apos;s evening night-sky
-              scene, updated 3D temple model (coffered sandstone ceiling, twinkling stars, oil lamps),
-              and translucent dark-lacquer glass buttons.
-            </p>
-
-            {/* Live In-App Previews */}
-            {onOpenDisplayPreview && (
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-amber-200">Live Display Previews</p>
-                <div className="flex flex-wrap gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStartupUiModalOpen(false);
-                      onOpenDisplayPreview('kiosk');
-                    }}
-                    className="px-4 py-2 text-xs font-medium liquid-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Monitor className="w-3.5 h-3.5" />
-                    <span>Preview Kiosk UI (/kiosk)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStartupUiModalOpen(false);
-                      onOpenDisplayPreview('hologram');
-                    }}
-                    className="px-4 py-2 text-xs font-medium liquid-btn-dark inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Monitor className="w-3.5 h-3.5" />
-                    <span>Preview Hologram UI (/hologram)</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Option A: Download + SCP (Always works, including private preview URLs) */}
-            <div className="liquid-glass-warm p-4 space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-semibold text-stone-100">
-                    Install on HoloBox &amp; Kiosk Startup (teamhd)
-                  </p>
-                  <p className="text-[11px] text-stone-300 mt-0.5">
-                    Includes updated world.js, all temple textures, translucent glass CSS, plugin,
-                    and boot cache-refresh autostart.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={downloadingKit}
-                  onClick={() => void handleDownloadStartupKit()}
-                  className="px-3.5 py-2 text-xs font-medium liquid-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {downloadingKit ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Download className="w-3.5 h-3.5" />
-                  )}
-                  <span>{downloadingKit ? 'Packaging...' : '1. Download Bundle (.tar.gz)'}</span>
-                </button>
-              </div>
-
-              <div className="space-y-1.5">
-                <p className="text-[11px] text-stone-300">
-                  <span className="font-semibold text-amber-200">Step 2 (on your Mac/PC terminal):</span>{' '}
-                  upload the downloaded file to <span className="font-mono text-amber-200">teamhd</span>:
-                </p>
-                <div className="flex items-center gap-2 bg-black/50 border border-amber-300/20 rounded-lg px-3 py-2">
-                  <code className="text-[11px] text-amber-100 font-mono break-all flex-1">
-                    {scpUploadCommand}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyScpCommand()}
-                    className="px-2.5 py-1 text-[11px] liquid-btn-dark inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                  >
-                    {copiedScpCmd ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3 h-3 text-amber-300" />
-                    )}
-                    <span>{copiedScpCmd ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <p className="text-[11px] text-stone-300">
-                  <span className="font-semibold text-amber-200">Step 3 (on heritage_hologram@teamhd):</span>{' '}
-                  extract and run the installer:
-                </p>
-                <div className="flex items-center gap-2 bg-black/50 border border-amber-300/20 rounded-lg px-3 py-2">
-                  <code className="text-[11px] text-amber-100 font-mono break-all flex-1">
-                    {extractInstallCommand}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyExtractCommand()}
-                    className="px-2.5 py-1 text-[11px] liquid-btn-dark inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                  >
-                    {copiedExtractCmd ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3 h-3 text-amber-300" />
-                    )}
-                    <span>{copiedExtractCmd ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Option B: One-Line Direct Download & Install (for deployed Studio URLs) */}
-            <div className="liquid-glass-warm p-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-semibold text-stone-100">
-                    Or One-Line Direct Install on <span className="font-mono text-amber-200">teamhd</span>
-                  </p>
-                  <p className="text-[11px] text-stone-300 mt-0.5">
-                    {isPreviewHost
-                      ? 'Available when viewing your published Studio URL (private preview URLs require the Download + scp steps above).'
-                      : 'Downloads and installs in one paste using a single-use 10-minute link.'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={installTokenLoading}
-                  onClick={() => void issueStartupInstallToken()}
-                  className="px-2.5 py-1 text-[11px] liquid-btn-dark inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`w-3 h-3 ${installTokenLoading ? 'animate-spin' : ''}`}
-                  />
-                  <span>New Link</span>
-                </button>
-              </div>
-
-              {installTokenError ? (
-                <p className="text-[11px] text-rose-300">{installTokenError}</p>
-              ) : (
-                <div className="flex items-center gap-2 bg-black/50 border border-amber-300/20 rounded-lg px-3 py-2">
-                  <code className="text-[11px] text-amber-100 font-mono break-all flex-1">
-                    {installTokenLoading
-                      ? 'Generating one-time download link...'
-                      : oneLineCurlInstallCommand || 'Click New Link to generate a one-time command.'}
-                  </code>
-                  <button
-                    type="button"
-                    disabled={!oneLineCurlInstallCommand || installTokenLoading}
-                    onClick={() => void handleCopyCurlCommand()}
-                    className="px-2.5 py-1 text-[11px] liquid-btn-dark inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    {copiedInstallCmd ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3 h-3 text-amber-300" />
-                    )}
-                    <span>{copiedInstallCmd ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

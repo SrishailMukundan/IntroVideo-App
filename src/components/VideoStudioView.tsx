@@ -32,6 +32,8 @@ import {
 import {
   CanonicalCharacter,
   CATEGORY_OPTIONS,
+  CreditRequest,
+  DEFAULT_CONTRIBUTOR_CREDITS,
   EffectiveStudioRole,
   formatTimestamp,
   getEffectiveMemberCredits,
@@ -46,6 +48,7 @@ import {
 } from '../types';
 import {
   addExistingHeritageVideo,
+  createCreditRequest,
   deleteHeritageVideo,
   failVideoGeneration,
   formatStudioErrorMessage,
@@ -94,6 +97,7 @@ interface VideoStudioViewProps {
   characters: CanonicalCharacter[];
   videos: HeritageVideo[];
   projects: ProjectWithClips[];
+  creditRequests: CreditRequest[];
   onRefresh: () => Promise<void>;
   onNavigateTab: (tab: 'characters') => void;
   onOpenInEditing?: (selection: EditingInitialSelection) => void;
@@ -160,6 +164,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   characters,
   videos,
   projects,
+  creditRequests,
   onRefresh,
   onNavigateTab,
   onOpenInEditing,
@@ -169,19 +174,96 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     [selfRole, selfMember]
   );
 
+  const isContributor = !isAdmin;
+  const assignedProjectId = selfMember?.assignedProjectId || '';
+  const visibleProjects = useMemo(() => {
+    if (isAdmin) return projects;
+    if (!assignedProjectId) return [];
+    return projects.filter((p) => p.project.projectId === assignedProjectId);
+  }, [isAdmin, projects, assignedProjectId]);
+
+  const assignedProjectEntry = visibleProjects[0] || null;
+
+  const myPendingCreditRequest = useMemo(
+    () => creditRequests.find((r) => r.requesterUid === user.uid && r.status === 'pending') || null,
+    [creditRequests, user.uid]
+  );
+
+  const [showCreditRequestModal, setShowCreditRequestModal] = useState(false);
+  const [requestAmount, setRequestAmount] = useState<number>(DEFAULT_CONTRIBUTOR_CREDITS);
+  const [requestReason, setRequestReason] = useState('');
+  const [isSubmittingCreditRequest, setIsSubmittingCreditRequest] = useState(false);
+  const [creditRequestNotice, setCreditRequestNotice] = useState('');
+  const [creditRequestError, setCreditRequestError] = useState('');
+
   const activeCharacters = useMemo(
     () => characters.filter((c) => !c.archived),
     [characters]
   );
 
-  const loopVideosCount = useMemo(
-    () => videos.filter((v) => isAvatarLoopVideo(v)).length,
-    [videos]
-  );
+  const assignedProjectCharacterIds = useMemo(() => {
+    if (!assignedProjectEntry) return [];
+    return Array.isArray(assignedProjectEntry.project.characterIds)
+      ? assignedProjectEntry.project.characterIds
+      : [];
+  }, [assignedProjectEntry]);
+
+  const assignedProjectCharacters = useMemo(() => {
+    if (!assignedProjectEntry || assignedProjectCharacterIds.length === 0) return [];
+    const allowedSet = new Set(assignedProjectCharacterIds);
+    return activeCharacters.filter((c) => allowedSet.has(c.charId));
+  }, [activeCharacters, assignedProjectEntry, assignedProjectCharacterIds]);
+
+  const loopVideosCount = useMemo(() => {
+    if (!isContributor) {
+      return videos.filter((v) => isAvatarLoopVideo(v)).length;
+    }
+    const allowedSet = new Set(assignedProjectCharacterIds);
+    return videos.filter((v) => {
+      const kind = inferHoloBoxClipKind(v);
+      if (kind !== 'speaking' && kind !== 'listening') return false;
+      return (v.characterIds || []).some((id) => allowedSet.has(id));
+    }).length;
+  }, [videos, isContributor, assignedProjectCharacterIds]);
 
   const [studioView, setStudioView] = useState<StudioViewMode>('hub');
   const [archiveFilter, setArchiveFilter] = useState<'all' | 'mine'>('all');
   const [activePlaybackVideoId, setActivePlaybackVideoId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isContributor && !assignedProjectEntry && studioView === 'loops') {
+      setStudioView('hub');
+    }
+  }, [isContributor, assignedProjectEntry, studioView]);
+
+  const handleSubmitCreditRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreditRequestError('');
+    setCreditRequestNotice('');
+    setIsSubmittingCreditRequest(true);
+    try {
+      await createCreditRequest({
+        user,
+        actorName,
+        projectId: assignedProjectEntry?.project.projectId || assignedProjectId,
+        projectTitle: assignedProjectEntry?.project.title || '',
+        requestedCredits: requestAmount,
+        reason: requestReason,
+      });
+      setRequestReason('');
+      setShowCreditRequestModal(false);
+      setCreditRequestNotice(
+        `Requested +${requestAmount} additional credits. A Core Admin will review your request.`
+      );
+      await onRefresh();
+    } catch (err: unknown) {
+      setCreditRequestError(
+        err instanceof Error ? err.message : 'Unable to submit credit request.'
+      );
+    } finally {
+      setIsSubmittingCreditRequest(false);
+    }
+  };
 
   // Google Drive connection & sync state
   const [driveState, setDriveState] = useState<DriveConnectionState>(() =>
@@ -725,17 +807,41 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             <h1 className="text-3xl lg:text-4xl font-semibold text-stone-100">
               Video Studio
             </h1>
-            <p className="text-xs text-stone-400">
-              Video Credits:{' '}
-              <span className="font-mono font-semibold text-amber-300">
-                {memberCredits.unlimited
-                  ? 'Unlimited'
-                  : `${memberCredits.balance} remaining`}
+            <div className="flex flex-wrap items-center gap-3 text-xs text-stone-400">
+              <span>
+                Video Credits:{' '}
+                <span className="font-mono font-semibold text-amber-300 tabular-nums">
+                  {memberCredits.unlimited
+                    ? 'Unlimited'
+                    : `${memberCredits.balance} remaining`}
+                </span>
+                {!memberCredits.unlimited && memberCredits.used > 0 ? (
+                  <span className="text-stone-500"> · {memberCredits.used} used</span>
+                ) : null}
               </span>
-              {!memberCredits.unlimited && memberCredits.used > 0 ? (
-                <span className="text-stone-500"> · {memberCredits.used} used</span>
-              ) : null}
-            </p>
+              {isContributor && !memberCredits.unlimited && (
+                myPendingCreditRequest ? (
+                  <span className="text-amber-300 font-medium">
+                    · Request pending (+{myPendingCreditRequest.requestedCredits} credits)
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreditRequestError('');
+                      setShowCreditRequestModal(true);
+                    }}
+                    className={`px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                      memberCredits.balance <= 15
+                        ? 'liquid-btn-primary'
+                        : 'liquid-btn-secondary text-amber-300'
+                    }`}
+                  >
+                    Request More Credits
+                  </button>
+                )
+              )}
+            </div>
           </div>
 
           <button
@@ -762,17 +868,164 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               {studioView === 'intro'
                 ? 'Introduction Videos'
                 : studioView === 'loops'
-                  ? 'HoloBox Avatar Clips'
+                  ? isContributor
+                    ? 'Speaking & Listening Loops'
+                    : 'HoloBox Avatar Clips'
                   : 'Saved Videos'}
             </h1>
           </div>
 
-          <div className="text-xs text-stone-400 font-mono tabular-nums">
-            Credits:{' '}
-            <span className="font-semibold text-amber-300">
-              {memberCredits.unlimited ? 'Unlimited' : `${memberCredits.balance} left`}
+          <div className="flex flex-wrap items-center gap-3 text-xs text-stone-400 font-mono tabular-nums">
+            <span>
+              Credits:{' '}
+              <span className="font-semibold text-amber-300">
+                {memberCredits.unlimited ? 'Unlimited' : `${memberCredits.balance} left`}
+              </span>
             </span>
+            {isContributor && !memberCredits.unlimited && (
+              myPendingCreditRequest ? (
+                <span className="font-sans text-amber-300 font-medium">
+                  Request pending (+{myPendingCreditRequest.requestedCredits})
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreditRequestError('');
+                    setShowCreditRequestModal(true);
+                  }}
+                  className={`font-sans px-3 py-1.5 text-[11px] font-semibold cursor-pointer ${
+                    memberCredits.balance <= 15
+                      ? 'liquid-btn-primary'
+                      : 'liquid-btn-secondary text-amber-300'
+                  }`}
+                >
+                  Request More Credits
+                </button>
+              )
+            )}
           </div>
+        </div>
+      )}
+
+      {creditRequestNotice && (
+        <div className="p-3.5 liquid-banner-ok flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{creditRequestNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCreditRequestNotice('')}
+            className="text-emerald-300 hover:text-emerald-100 cursor-pointer"
+            aria-label="Dismiss credit request notice"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {showCreditRequestModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitCreditRequest}
+            className="liquid-glass w-full max-w-md p-6 space-y-5"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <h3 className="text-lg font-semibold text-stone-100">Request More Credits</h3>
+              <button
+                type="button"
+                onClick={() => setShowCreditRequestModal(false)}
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-100 hover:bg-white/6 cursor-pointer"
+                aria-label="Close credit request dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <p className="text-xs text-stone-300 leading-relaxed">
+                Current balance:{' '}
+                <strong className="font-mono text-amber-300 tabular-nums">
+                  {memberCredits.balance} credits
+                </strong>
+                {assignedProjectEntry ? (
+                  <>
+                    {' '}for <strong className="text-stone-100">{assignedProjectEntry.project.title}</strong>.
+                  </>
+                ) : (
+                  '.'
+                )}
+              </p>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-stone-300">
+                  Additional Credits Needed
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[50, 100, 150].map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setRequestAmount(amt)}
+                      className={`py-2 text-xs font-mono font-semibold cursor-pointer ${
+                        requestAmount === amt ? 'liquid-btn-primary' : 'liquid-btn-secondary'
+                      }`}
+                    >
+                      +{amt}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min={10}
+                  max={500}
+                  step={10}
+                  value={requestAmount}
+                  onChange={(e) => setRequestAmount(Math.max(10, Math.min(500, Number(e.target.value) || 50)))}
+                  className="w-full px-3.5 py-2 text-sm font-mono liquid-input"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-stone-300">
+                  Note for Admin (optional)
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={400}
+                  value={requestReason}
+                  onChange={(e) => setRequestReason(e.target.value)}
+                  placeholder="Briefly explain which scenes still need rendering..."
+                  className="w-full px-3.5 py-2 text-sm liquid-input resize-none"
+                />
+              </div>
+
+              {creditRequestError && (
+                <div className="p-3 liquid-banner-err text-xs text-red-100">
+                  {creditRequestError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setShowCreditRequestModal(false)}
+                className="px-4 py-2 text-xs font-medium liquid-btn-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmittingCreditRequest}
+                className="px-5 py-2 text-xs font-semibold liquid-btn-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isSubmittingCreditRequest && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Submit Request</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -810,99 +1063,157 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         </div>
       )}
 
-      {/* HUB VIEW: Two Large Primary Liquid Glass Studio Cards */}
+      {/* HUB VIEW: Two Large Primary Cards for Admins and Assigned Contributors */}
       {studioView === 'hub' && (
         <div className="space-y-8">
-          <section className="grid grid-cols-1 lg:grid-cols-2 gap-7">
+          <section
+            className={`grid grid-cols-1 ${
+              isAdmin || assignedProjectEntry ? 'lg:grid-cols-2' : 'max-w-2xl'
+            } gap-7`}
+          >
             {/* Large Card 1: Introduction Videos (~2 min) */}
-            <button
-              type="button"
-              onClick={() => setStudioView('intro')}
-              className="group text-left liquid-glass-interactive p-8 sm:p-9 flex flex-col justify-between min-h-[300px] cursor-pointer"
-            >
-              <div className="space-y-6">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="w-14 h-14 liquid-icon-well group-hover:bg-amber-600 group-hover:text-white text-amber-400 flex items-center justify-center transition-colors">
+            {isContributor && !assignedProjectEntry ? (
+              <div className="liquid-glass p-8 sm:p-9 flex flex-col justify-between min-h-[260px] space-y-5">
+                <div className="space-y-4">
+                  <div className="w-14 h-14 liquid-icon-well text-amber-400 flex items-center justify-center">
                     <Film className="w-7 h-7" />
                   </div>
-                  <span className="text-xs font-mono tabular-nums text-stone-400">
-                    ~2 min · Multi-Scene · {projects.length}{' '}
-                    {projects.length === 1 ? 'project' : 'projects'}
+                  <div className="space-y-2">
+                    <h2 className="text-2xl sm:text-3xl font-semibold text-stone-100 leading-tight">
+                      No Introduction Video Project Assigned
+                    </h2>
+                    <p className="text-sm text-stone-400 leading-relaxed">
+                      Contributors can only edit and generate videos for the Introduction Video project assigned to them. Ask a Core Admin to assign your project.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setStudioView('intro')}
+                className="group text-left liquid-glass-interactive p-8 sm:p-9 flex flex-col justify-between min-h-[300px] cursor-pointer"
+              >
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="w-14 h-14 liquid-icon-well group-hover:bg-amber-600 group-hover:text-white text-amber-400 flex items-center justify-center transition-colors">
+                      <Film className="w-7 h-7" />
+                    </div>
+                    <span className="text-xs font-mono tabular-nums text-stone-400">
+                      {isContributor && assignedProjectEntry
+                        ? `Assigned Project · ${assignedProjectEntry.clips.length} scenes`
+                        : `~2 min · Multi-Scene · ${visibleProjects.length} ${visibleProjects.length === 1 ? 'project' : 'projects'}`}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <h2 className="text-3xl sm:text-4xl font-semibold text-stone-100 leading-tight text-balance">
+                      {isContributor && assignedProjectEntry
+                        ? assignedProjectEntry.project.title
+                        : 'Introduction Videos'}
+                    </h2>
+                    <p className="text-base text-stone-400 leading-relaxed">
+                      {isContributor
+                        ? 'Your assigned Introduction Video project. You can edit scenes and generate clips using your allotted credits.'
+                        : 'Introduce characters in ~2-minute multi-scene stories.'}
+                    </p>
+                  </div>
+
+                  {/* Visual Character Preview Strip */}
+                  {(isContributor ? assignedProjectCharacters : activeCharacters).length > 0 && (
+                    <div className="grid grid-cols-4 gap-2.5 pt-2">
+                      {(isContributor ? assignedProjectCharacters : activeCharacters)
+                        .slice(0, 4)
+                        .map((char) => (
+                          <div
+                            key={char.charId}
+                            className="aspect-[4/3] rounded-xl holobox-pure-canvas border border-amber-200/20 shadow-xs overflow-hidden"
+                          >
+                            <ResilientImage
+                              src={char.imageUrl}
+                              alt={char.name}
+                              className="w-full h-full object-cover object-top"
+                            />
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-7 mt-6 border-t border-amber-200/12 flex items-center justify-between">
+                  <span className="text-sm font-semibold text-amber-400 group-hover:text-amber-300">
+                    {isContributor ? 'Open Assigned Project' : 'Open Introduction Studio'}
                   </span>
+                  <ArrowRight className="w-5 h-5 text-amber-400 group-hover:translate-x-1 transition-transform" />
                 </div>
+              </button>
+            )}
 
-                <div className="space-y-2.5">
-                  <h2 className="text-3xl sm:text-4xl font-semibold text-stone-100 leading-tight text-balance">
-                    Introduction Videos
-                  </h2>
-                  <p className="text-base text-stone-400 leading-relaxed">
-                    Introduce characters in ~2-minute multi-scene stories.
-                  </p>
-                </div>
+            {/* Large Card 2: HoloBox Avatar Clips (Admins: all types/chars; Contributors: speaking & listening loops for assigned project characters) */}
+            {(isAdmin || Boolean(assignedProjectEntry)) && (
+              <button
+                type="button"
+                onClick={() => setStudioView('loops')}
+                className="group text-left liquid-glass-interactive p-8 sm:p-9 flex flex-col justify-between min-h-[300px] cursor-pointer"
+              >
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="w-14 h-14 liquid-icon-well group-hover:bg-amber-600 group-hover:text-white text-amber-400 flex items-center justify-center transition-colors">
+                      <Repeat className="w-7 h-7" />
+                    </div>
+                    <span className="text-xs font-mono tabular-nums text-stone-400">
+                      {isContributor
+                        ? `5s Loops · ${assignedProjectCharacters.length} ${
+                            assignedProjectCharacters.length === 1 ? 'character' : 'characters'
+                          } · ${loopVideosCount} clips`
+                        : `3s–5s · Zero-Jump · ${loopVideosCount} clips`}
+                    </span>
+                  </div>
 
-                {/* Visual Character Preview Strip */}
-                {activeCharacters.length > 0 && (
-                  <div className="grid grid-cols-4 gap-2.5 pt-2">
-                    {activeCharacters.slice(0, 4).map((char) => (
-                      <div
-                        key={char.charId}
-                        className="aspect-[4/3] rounded-xl holobox-pure-canvas border border-amber-200/20 shadow-xs overflow-hidden"
-                      >
-                        <ResilientImage
-                          src={char.imageUrl}
-                          alt={char.name}
-                          className="w-full h-full object-cover object-top"
-                        />
+                  <div className="space-y-2.5">
+                    <h2 className="text-3xl sm:text-4xl font-semibold text-stone-100 leading-tight text-balance">
+                      {isContributor ? 'Speaking & Listening Loops' : 'HoloBox Avatar Clips'}
+                    </h2>
+                    <p className="text-base text-stone-400 leading-relaxed">
+                      {isContributor && assignedProjectEntry
+                        ? `Generate speaking and listening loops for the characters needed in "${assignedProjectEntry.project.title}".`
+                        : 'Speaking, listening, idle standby, transitions, Namaste greetings & blessings.'}
+                    </p>
+                  </div>
+
+                  {isContributor && (
+                    assignedProjectCharacters.length > 0 ? (
+                      <div className="grid grid-cols-4 gap-2.5 pt-2">
+                        {assignedProjectCharacters.slice(0, 4).map((char) => (
+                          <div
+                            key={char.charId}
+                            className="aspect-[4/3] rounded-xl holobox-pure-canvas border border-amber-200/20 shadow-xs overflow-hidden"
+                          >
+                            <ResilientImage
+                              src={char.imageUrl}
+                              alt={char.name}
+                              className="w-full h-full object-cover object-top"
+                            />
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                    ) : (
+                      <p className="text-xs text-amber-300/85 pt-1">
+                        No characters selected for your assigned project yet. Ask an Admin to select them in Project Settings.
+                      </p>
+                    )
+                  )}
+                </div>
 
-              <div className="pt-7 mt-6 border-t border-amber-200/12 flex items-center justify-between">
-                <span className="text-sm font-semibold text-amber-400 group-hover:text-amber-300">
-                  Open Introduction Studio
-                </span>
-                <ArrowRight className="w-5 h-5 text-amber-400 group-hover:translate-x-1 transition-transform" />
-              </div>
-            </button>
-
-            {/* Large Card 2: HoloBox Avatar Clips (Idle, Speaking/Listening Variants, 3s Transitions, Greeting & Blessing) */}
-            <button
-              type="button"
-              onClick={() => setStudioView('loops')}
-              className="group text-left liquid-glass-interactive p-8 sm:p-9 flex flex-col justify-between min-h-[300px] cursor-pointer"
-            >
-              <div className="space-y-6">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="w-14 h-14 liquid-icon-well group-hover:bg-amber-600 group-hover:text-white text-amber-400 flex items-center justify-center transition-colors">
-                    <Repeat className="w-7 h-7" />
-                  </div>
-                  <span className="text-xs font-mono tabular-nums text-stone-400">
-                    3s–5s · Zero-Jump · {loopVideosCount} clips
+                <div className="pt-7 mt-6 border-t border-amber-200/12 flex items-center justify-between">
+                  <span className="text-sm font-semibold text-amber-400 group-hover:text-amber-300">
+                    {isContributor ? 'Open Speaking & Listening Loops' : 'Open HoloBox Clip Studio'}
                   </span>
+                  <ArrowRight className="w-5 h-5 text-amber-400 group-hover:translate-x-1 transition-transform" />
                 </div>
-
-                <div className="space-y-2.5">
-                  <h2 className="text-3xl sm:text-4xl font-semibold text-stone-100 leading-tight text-balance">
-                    HoloBox Avatar Clips
-                  </h2>
-                  <p className="text-base text-stone-400 leading-relaxed">
-                    Idle standby, 3 speaking &amp; listening variants, 3s transitions, Namaste greetings &amp; blessings.
-                  </p>
-                </div>
-
-              </div>
-
-              <div className="pt-7 mt-6 border-t border-amber-200/12 flex items-center justify-between">
-                <span className="text-sm font-semibold text-amber-400 group-hover:text-amber-300">
-                  Open HoloBox Clip Studio
-                </span>
-                <ArrowRight className="w-5 h-5 text-amber-400 group-hover:translate-x-1 transition-transform" />
-              </div>
-            </button>
+              </button>
+            )}
           </section>
-
         </div>
       )}
 
@@ -915,7 +1226,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             isAdmin={isAdmin}
             studio={studio}
             characters={characters}
-            projects={projects}
+            projects={visibleProjects}
             onRefresh={onRefresh}
             onNavigateTab={onNavigateTab}
             onOpenInEditing={onOpenInEditing}
@@ -927,8 +1238,8 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         </div>
       )}
 
-      {/* SPEAKING & LISTENING VIDEOS (Max 5s chatbot loops) */}
-      {studioView === 'loops' && (
+      {/* SPEAKING & LISTENING VIDEOS (Admins: all characters & clip types; Assigned Contributors: speaking/listening loops for project characters) */}
+      {studioView === 'loops' && (isAdmin || Boolean(assignedProjectEntry)) && (
         <div className="space-y-6">
           <AvatarLoopStudio
             user={user}
@@ -937,6 +1248,18 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             studio={studio}
             characters={characters}
             videos={videos}
+            contributorMode={isContributor}
+            allowedCharacterIds={isContributor ? assignedProjectCharacterIds : undefined}
+            assignedProjectTitle={isContributor ? assignedProjectEntry?.project.title : undefined}
+            memberCredits={isContributor ? memberCredits : undefined}
+            onRequestMoreCredits={
+              isContributor
+                ? () => {
+                    setCreditRequestError('');
+                    setShowCreditRequestModal(true);
+                  }
+                : undefined
+            }
             onRefresh={onRefresh}
             onNavigateTab={onNavigateTab}
           />
@@ -1035,17 +1358,19 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setArchiveError('');
-                  setShowAddVideoForm((prev) => !prev);
-                }}
-                className="px-5 py-2.5 text-xs font-semibold liquid-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{showAddVideoForm ? 'Close Form' : 'Upload / Add Video'}</span>
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setArchiveError('');
+                    setShowAddVideoForm((prev) => !prev);
+                  }}
+                  className="px-5 py-2.5 text-xs font-semibold liquid-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{showAddVideoForm ? 'Close Form' : 'Upload / Add Video'}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1311,13 +1636,15 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                 >
                   Create Introduction (~2 min)
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setStudioView('loops')}
-                  className="px-5 py-2.5 text-xs font-semibold liquid-btn-secondary cursor-pointer"
-                >
-                  Create 5s Chatbot Loop
-                </button>
+                {(isAdmin || Boolean(assignedProjectEntry)) && (
+                  <button
+                    type="button"
+                    onClick={() => setStudioView('loops')}
+                    className="px-5 py-2.5 text-xs font-semibold liquid-btn-secondary cursor-pointer"
+                  >
+                    {isContributor ? 'Create Speaking / Listening Loop' : 'Create 5s Chatbot Loop'}
+                  </button>
+                )}
               </div>
             </div>
           ) : (

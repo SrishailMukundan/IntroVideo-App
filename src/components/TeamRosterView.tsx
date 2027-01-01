@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Coins,
   Crown,
+  Film,
   Globe2,
   Infinity as InfinityIcon,
   Loader2,
@@ -17,14 +18,16 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CreditRequest,
   DEFAULT_CONTRIBUTOR_CREDITS,
   EffectiveStudioRole,
   emailToMemberId,
   formatStudioRoleLabel,
+  formatTimestamp,
   getEffectiveMemberCredits,
-  isDefaultUnlimitedMember,
   isStudioOwnerMemberId,
   MemberSeatSlot,
+  ProjectWithClips,
   STUDIO_OWNER_EMAIL,
   STUDIO_ROLE_OPTIONS,
   StudioMember,
@@ -32,7 +35,9 @@ import {
   StudioWorkspace,
 } from '../types';
 import {
+  assignContributorProject,
   assignMemberSeat,
+  resolveCreditRequest,
   revokeMemberSeat,
   updateMemberCredits,
   updateMemberRole,
@@ -49,6 +54,8 @@ interface TeamRosterViewProps {
   selfMember: StudioMember | null;
   seats: MemberSeatSlot[];
   rosterMembers: Record<string, StudioMember>;
+  projects: ProjectWithClips[];
+  creditRequests: CreditRequest[];
   onRefresh: () => Promise<void>;
 }
 
@@ -62,6 +69,8 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
   selfMember,
   seats,
   rosterMembers,
+  projects,
+  creditRequests,
   onRefresh,
 }) => {
   const activeSeats = useMemo(
@@ -81,38 +90,49 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
     [selfRole, selfMember]
   );
 
+  const pendingCreditRequests = useMemo(
+    () => creditRequests.filter((r) => r.status === 'pending'),
+    [creditRequests]
+  );
+
+  const recentResolvedCreditRequests = useMemo(
+    () => creditRequests.filter((r) => r.status !== 'pending').slice(0, 6),
+    [creditRequests]
+  );
+
+  const projectTitleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of projects) {
+      map.set(entry.project.projectId, entry.project.title);
+    }
+    return map;
+  }, [projects]);
+
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
   const [inviteLocation, setInviteLocation] = useState('Livermore, CA');
   const [inviteRole, setInviteRole] = useState<StudioRole>('contributor');
   const [inviteUnlimited, setInviteUnlimited] = useState(false);
   const [inviteCredits, setInviteCredits] = useState(String(DEFAULT_CONTRIBUTOR_CREDITS));
+  const [inviteProjectId, setInviteProjectId] = useState('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [updatingRoleSeat, setUpdatingRoleSeat] = useState<number | null>(null);
+  const [assigningProjectMemberId, setAssigningProjectMemberId] = useState<string | null>(null);
+  const [resolvingRequestId, setResolvingRequestId] = useState<string | null>(null);
   const [revokingSeat, setRevokingSeat] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Inline member credit editing state (Owner, Core Admin, Admin)
   const [editingCreditMemberId, setEditingCreditMemberId] = useState<string | null>(null);
   const [editCreditUnlimited, setEditCreditUnlimited] = useState(false);
-  const [editCreditAmount, setEditCreditAmount] = useState('100');
+  const [editCreditAmount, setEditCreditAmount] = useState(String(DEFAULT_CONTRIBUTOR_CREDITS));
   const [savingCreditMemberId, setSavingCreditMemberId] = useState<string | null>(null);
 
   // Self-profile state
   const [myName, setMyName] = useState(selfMember?.displayName || user.displayName || '');
   const [myLocation, setMyLocation] = useState(selfMember?.locationLabel || 'Remote');
   const [savingSelf, setSavingSelf] = useState(false);
-
-  const isInviteDefaultUnlimited = useMemo(
-    () =>
-      isDefaultUnlimitedMember({
-        email: inviteEmail,
-        memberId: inviteEmail ? emailToMemberId(inviteEmail) : '',
-        displayName: inviteName,
-      }),
-    [inviteEmail, inviteName]
-  );
 
   const handleAssignMember = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,8 +141,7 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
     try {
       const resolvedRole: StudioRole = isOwner ? inviteRole : 'contributor';
       const parsedCredits = Math.max(0, Math.min(1000000, Math.round(Number(inviteCredits) || 0)));
-      const effectiveUnlimited =
-        resolvedRole !== 'contributor' || inviteUnlimited || isInviteDefaultUnlimited;
+      const effectiveUnlimited = resolvedRole !== 'contributor' || inviteUnlimited;
 
       await assignMemberSeat({
         adminUser: user,
@@ -135,12 +154,14 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
         role: resolvedRole,
         unlimitedCredits: effectiveUnlimited,
         creditBalance: effectiveUnlimited ? 0 : parsedCredits,
+        assignedProjectId: resolvedRole === 'contributor' ? inviteProjectId : '',
       });
       const addedEmail = inviteEmail.trim().toLowerCase();
       setInviteEmail('');
       setInviteName('');
       setInviteUnlimited(false);
       setInviteCredits(String(DEFAULT_CONTRIBUTOR_CREDITS));
+      setInviteProjectId('');
       await onRefresh();
       setFeedback({
         type: 'ok',
@@ -155,6 +176,66 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
       });
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleAssignProject = async (seat: MemberSeatSlot, detail: StudioMember | undefined, projectId: string) => {
+    if (!isCoreAdmin || !detail) return;
+    setFeedback(null);
+    setAssigningProjectMemberId(seat.memberId);
+    try {
+      await assignContributorProject({
+        member: detail,
+        projectId,
+      });
+      await onRefresh();
+      const projLabel = projectId ? projectTitleById.get(projectId) || projectId : 'Unassigned';
+      setFeedback({
+        type: 'ok',
+        text: projectId
+          ? `Assigned ${seat.displayName} to "${projLabel}".`
+          : `Removed project assignment for ${seat.displayName}.`,
+      });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to assign project.',
+      });
+    } finally {
+      setAssigningProjectMemberId(null);
+    }
+  };
+
+  const handleResolveCreditRequest = async (
+    req: CreditRequest,
+    decision: 'approved' | 'declined'
+  ) => {
+    if (!isAdmin) return;
+    setFeedback(null);
+    setResolvingRequestId(req.requestId);
+    try {
+      const adminName = selfMember?.displayName || user.displayName || 'Studio Admin';
+      await resolveCreditRequest({
+        adminUser: user,
+        adminName,
+        request: req,
+        decision,
+      });
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text:
+          decision === 'approved'
+            ? `Approved +${req.requestedCredits} credits for ${req.requesterName}.`
+            : `Declined credit request from ${req.requesterName}.`,
+      });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to update credit request.',
+      });
+    } finally {
+      setResolvingRequestId(null);
     }
   };
 
@@ -395,6 +476,127 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
         </section>
       )}
 
+      {/* Credit Requests Queue (Owner, Core Admin, Admin) */}
+      {isAdmin && (pendingCreditRequests.length > 0 || recentResolvedCreditRequests.length > 0) && (
+        <section className="liquid-glass-warm p-6 sm:p-7 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Coins className="w-5 h-5 text-amber-400" />
+              <h3 className="text-xl font-semibold text-stone-100">
+                Credit Requests
+              </h3>
+              {pendingCreditRequests.length > 0 && (
+                <span className="text-xs font-mono font-semibold text-amber-300">
+                  · {pendingCreditRequests.length} pending
+                </span>
+              )}
+            </div>
+            <span className="text-xs text-stone-400">
+              Approving adds the requested credits directly to the contributor’s balance.
+            </span>
+          </div>
+
+          {pendingCreditRequests.length > 0 ? (
+            <div className="divide-y divide-amber-200/10 border border-amber-200/12 rounded-xl overflow-hidden bg-black/20">
+              {pendingCreditRequests.map((req) => {
+                const isBusy = resolvingRequestId === req.requestId;
+                return (
+                  <div
+                    key={req.requestId}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-sm">
+                        <span className="font-semibold text-stone-100">
+                          {req.requesterName}
+                        </span>
+                        <span className="text-stone-500">·</span>
+                        <span className="font-mono font-semibold text-amber-300 tabular-nums">
+                          +{req.requestedCredits} credits
+                        </span>
+                        {req.projectTitle && (
+                          <>
+                            <span className="text-stone-500">·</span>
+                            <span className="text-xs text-stone-300 truncate">
+                              {req.projectTitle}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      {req.reason && (
+                        <p className="text-xs text-stone-400 leading-relaxed">
+                          &ldquo;{req.reason}&rdquo;
+                        </p>
+                      )}
+                      <p className="text-[11px] text-stone-500">
+                        Requested {formatTimestamp(req.createdAt)}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleResolveCreditRequest(req, 'approved')}
+                        className="px-4 py-2 text-xs font-semibold liquid-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" />
+                        )}
+                        <span>Approve +{req.requestedCredits}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleResolveCreditRequest(req, 'declined')}
+                        className="px-3.5 py-2 text-xs font-medium liquid-btn-secondary text-stone-300 hover:text-red-300 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Decline</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-xs text-stone-400">No pending credit requests.</p>
+          )}
+
+          {recentResolvedCreditRequests.length > 0 && (
+            <div className="pt-2 space-y-1.5">
+              <p className="text-[11px] font-medium text-stone-400">Recent Decisions</p>
+              <div className="space-y-1">
+                {recentResolvedCreditRequests.map((req) => (
+                  <div
+                    key={req.requestId}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-400 py-1 border-t border-white/5"
+                  >
+                    <span>
+                      <strong className="text-stone-200">{req.requesterName}</strong> ·{' '}
+                      <span className="font-mono tabular-nums">+{req.requestedCredits}</span>
+                      {req.projectTitle ? ` (${req.projectTitle})` : ''}
+                    </span>
+                    <span
+                      className={
+                        req.status === 'approved'
+                          ? 'text-emerald-300 font-medium'
+                          : 'text-red-300 font-medium'
+                      }
+                    >
+                      {req.status === 'approved' ? 'Approved' : 'Declined'}
+                      {req.reviewedByName ? ` by ${req.reviewedByName}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Owner & Core Admin Add Member Form */}
       {isCoreAdmin && (
         <section className="liquid-glass-warm p-7 space-y-5">
@@ -487,7 +689,7 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
                   <label className="inline-flex items-center gap-1 text-[11px] text-amber-300 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={inviteUnlimited || isInviteDefaultUnlimited}
+                      checked={inviteUnlimited}
                       onChange={(e) => setInviteUnlimited(e.target.checked)}
                       className="accent-amber-500"
                     />
@@ -495,9 +697,7 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
                   </label>
                 )}
               </div>
-              {(isOwner ? inviteRole : 'contributor') !== 'contributor' ||
-              inviteUnlimited ||
-              isInviteDefaultUnlimited ? (
+              {(isOwner ? inviteRole : 'contributor') !== 'contributor' || inviteUnlimited ? (
                 <div className="w-full px-3 py-2.5 text-sm liquid-input text-amber-300 font-medium inline-flex items-center gap-1.5">
                   <InfinityIcon className="w-4 h-4 shrink-0" />
                   <span>Unlimited</span>
@@ -514,6 +714,32 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
                 />
               )}
             </div>
+
+            {(isOwner ? inviteRole : 'contributor') === 'contributor' && (
+              <div className="lg:col-span-6">
+                <label className="block text-xs font-medium text-stone-300 mb-1.5">
+                  Assigned Introduction Video Project
+                </label>
+                <select
+                  value={inviteProjectId}
+                  onChange={(e) => setInviteProjectId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm liquid-input"
+                >
+                  <option value="" className="bg-[#140709] text-stone-100">
+                    Unassigned (assign later)
+                  </option>
+                  {projects.map(({ project }) => (
+                    <option
+                      key={project.projectId}
+                      value={project.projectId}
+                      className="bg-[#140709] text-stone-100"
+                    >
+                      {project.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="lg:col-span-12 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
               <p className="text-xs text-stone-400">
@@ -563,6 +789,7 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
                   <th className="py-4 px-5">Email</th>
                   <th className="py-4 px-5">Location</th>
                   <th className="py-4 px-5">Role</th>
+                  <th className="py-4 px-5">Assigned Project</th>
                   <th className="py-4 px-5">Video Credits</th>
                   {isCoreAdmin && <th className="py-4 px-5 text-right">Action</th>}
                 </tr>
@@ -631,6 +858,49 @@ export const TeamRosterView: React.FC<TeamRosterViewProps> = ({
                         ) : (
                           <span className="text-stone-200 font-medium">
                             {formatStudioRoleLabel(memberRole)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-4 px-5">
+                        {isOwnerSeat || memberRole !== 'contributor' ? (
+                          <span className="text-xs text-stone-400">All Projects</span>
+                        ) : isCoreAdmin && detail ? (
+                          <div className="inline-flex items-center gap-2">
+                            <select
+                              aria-label={`Assigned intro project for ${seat.displayName}`}
+                              value={detail.assignedProjectId || ''}
+                              disabled={assigningProjectMemberId === seat.memberId}
+                              onChange={(e) =>
+                                void handleAssignProject(seat, detail, e.target.value)
+                              }
+                              className="max-w-[210px] px-2.5 py-1.5 text-xs font-medium liquid-input cursor-pointer disabled:opacity-50"
+                            >
+                              <option value="" className="bg-[#140709] text-stone-100">
+                                Unassigned
+                              </option>
+                              {projects.map(({ project }) => (
+                                <option
+                                  key={project.projectId}
+                                  value={project.projectId}
+                                  className="bg-[#140709] text-stone-100"
+                                >
+                                  {project.title}
+                                </option>
+                              ))}
+                            </select>
+                            {assigningProjectMemberId === seat.memberId && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                            )}
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 text-xs text-stone-300">
+                            <Film className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+                            <span>
+                              {detail?.assignedProjectId
+                                ? projectTitleById.get(detail.assignedProjectId) ||
+                                  detail.assignedProjectId
+                                : 'Unassigned'}
+                            </span>
                           </span>
                         )}
                       </td>
